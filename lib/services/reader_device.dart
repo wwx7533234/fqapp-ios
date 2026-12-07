@@ -1,8 +1,12 @@
+import 'platform_channel.dart';
+
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import 'reader_background_store.dart';
 
 class ReaderDeviceStatus {
   final DateTime time;
@@ -43,11 +47,18 @@ class ReaderFont {
   const ReaderFont({required this.path, required this.name});
 }
 
+class ReaderBackgroundImage {
+  final String path;
+  final String name;
+
+  const ReaderBackgroundImage({required this.path, required this.name});
+}
+
 // Note: 阅读亮度按会话恢复，系统广播更新时间、电量；见
 // .agents/notes/implemented/feature/2026-09-10-reader-interface.md
 class ReaderDevice {
-  static const _channel = MethodChannel('fqapp/reader');
-  static const _events = EventChannel('fqapp/reader/events');
+  static const _channel = AppMethodChannel('fqapp/reader');
+  static const _events = AppEventChannel('fqapp/reader/events');
   static final _eventStream = _events.receiveBroadcastStream();
   static int _nextSession = 0;
   final String _session =
@@ -113,12 +124,18 @@ class ReaderDevice {
 
   // Android 16 enforces edge-to-edge; hide bars through WindowInsetsController
   // without switching the window back to a legacy full-screen layout.
-  Future<void> setImmersive(bool enabled) async {
+  Future<void> setImmersive(
+    bool enabled, {
+    bool showStatusBar = false,
+    bool showNavigationBar = false,
+  }) async {
     if (_closed) return;
     try {
       await _channel.invokeMethod<void>('setImmersive', {
         'session': _session,
         'enabled': enabled,
+        'showStatusBar': showStatusBar,
+        'showNavigationBar': showNavigationBar,
       });
     } on MissingPluginException {
       // Other hosts keep the SafeArea fallback.
@@ -149,6 +166,37 @@ class ReaderDevice {
     final name = value['name'];
     if (path is! String || path.isEmpty || name is! String) return null;
     return ReaderFont(path: path, name: name);
+  }
+
+  Future<ReaderBackgroundImage?> pickBackgroundImage() async {
+    final value = await _channel.invokeMapMethod<String, dynamic>('pickImage');
+    if (value == null || _closed) return null;
+    final name = value['name'];
+    if (name is! String) return null;
+    final path = value['path'];
+    if (path is String && path.isNotEmpty) {
+      final privatePath = await ReaderBackgroundStore.instance.importFile(
+        path,
+        name,
+      );
+      return ReaderBackgroundImage(path: privatePath, name: name);
+    }
+    final rawBytes = value['bytes'];
+    final bytes = rawBytes is Uint8List
+        ? rawBytes
+        : rawBytes is List<int>
+        ? Uint8List.fromList(rawBytes)
+        : null;
+    if (bytes == null || bytes.isEmpty) return null;
+    final privatePath = await ReaderBackgroundStore.instance.importBytes(
+      bytes,
+      name,
+    );
+    return ReaderBackgroundImage(path: privatePath, name: name);
+  }
+
+  Future<void> deleteBackgroundImage(String path) async {
+    await ReaderBackgroundStore.instance.delete(path);
   }
 }
 

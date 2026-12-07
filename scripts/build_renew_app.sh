@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds "续签番茄小镇.app" (Swift/AppKit progress UI) in ~/Applications.
+# Builds "续签什锦铺.app" (Swift/AppKit progress UI) in ~/Applications.
 #
 # The app runs scripts/renew_fqapp.sh asynchronously and renders live progress,
 # step state and the log. It contains no signing material.
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEST="$HOME/Applications/续签番茄小镇.app"
+DEST="$HOME/Applications/续签什锦铺.app"
 SRC="$APP_DIR/scripts/renew_app.swift"
 ICON_SRC="$APP_DIR/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png"
 WORK="$(mktemp -d)"
@@ -54,7 +54,7 @@ cat > "$DEST/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>续签番茄小镇</string>
+	<string>续签什锦铺</string>
 	<key>CFBundleExecutable</key>
 	<string>RenewApp</string>
 	<key>CFBundleIconFile</key>
@@ -64,7 +64,7 @@ cat > "$DEST/Contents/Info.plist" <<'PLIST'
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>续签番茄小镇</string>
+	<string>续签什锦铺</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -95,7 +95,7 @@ fi
 # app bundle there breaks codesign. Keep the signed app in ~/Applications and
 # expose a symlink on the Desktop.
 echo "==> 创建桌面入口..."
-DESKTOP_LINK="$HOME/Desktop/续签番茄小镇.app"
+DESKTOP_LINK="$HOME/Desktop/续签什锦铺.app"
 rm -rf "$DESKTOP_LINK" 2>/dev/null || true
 ln -sfn "$DEST" "$DESKTOP_LINK"
 

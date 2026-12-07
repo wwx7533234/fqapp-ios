@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-click renewal for the 番茄小镇 iOS app.
+# One-click renewal for the 什锦铺 iOS app.
 #
 # It refreshes the 7-day free provisioning profile, rebuilds with automatic
 # signing, installs on the connected iPhone and (when possible) launches it.
@@ -8,7 +8,7 @@
 #
 # Usage:
 #   ./scripts/renew_fqapp.sh
-#   (or double-click renew.command / 续签番茄小镇.app)
+#   (or double-click renew.command / 续签什锦铺.app)
 set -u
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,7 +26,7 @@ progress 2 "检查环境"
 echo "status=starting" > "$STATUS"
 
 # Flutter, CocoaPods (this Mac installs it under ~/.gem) and Homebrew tools.
-export PATH="$HOME/flutter/flutter/bin:$HOME/.gem/ruby/2.6.0/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$HOME/flutter-3.50/bin:$HOME/.gem/ruby/2.6.0/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # Launched from Finder/AppleScript there is often no UTF-8 locale. CocoaPods
 # 1.15 on system Ruby 2.6 crashes with "Unicode Normalization not appropriate"
 # unless LANG/LC_ALL are UTF-8.
@@ -52,7 +52,7 @@ fail() {
 
 progress 5 "检查环境"
 echo "============================================================"
-echo " 番茄小镇 · iOS 续签"
+echo " 什锦铺 · iOS 续签"
 echo " $(date '+%Y-%m-%d %H:%M:%S')"
 echo " 项目：$APP_DIR"
 echo " 日志：$LOG"
@@ -114,7 +114,7 @@ echo
 APP="$APP_DIR/build/device/Build/Products/Release-iphoneos/Runner.app"
 EXPIRY="未知"
 BUNDLE="com.weixiaoxun.tomatotown"
-DISPLAY="番茄小镇"
+DISPLAY="什锦铺"
 if [ -f "$APP/embedded.mobileprovision" ]; then
   TMPP="$(mktemp -t fqapp-profile)"
   if security cms -D -i "$APP/embedded.mobileprovision" > "$TMPP" 2>/dev/null; then
@@ -162,13 +162,13 @@ case "$STATE" in
   needs-trust)
     echo "⚠️ 已安装，但还需要在 iPhone 上信任一次："
     echo "   设置 → 通用 → VPN 与设备管理 → 开发者 App → Apple ID → 信任"
-    echo "   然后打开“番茄小镇”。"
+    echo "   然后打开“什锦铺”。"
     ;;
   needs-unlock)
-    echo "⚠️ 已安装；手机当时锁屏，解锁后打开“番茄小镇”即可。"
+    echo "⚠️ 已安装；手机当时锁屏，解锁后打开“什锦铺”即可。"
     ;;
   installed)
-    echo "⚠️ 已安装；如未自动打开，请解锁后手动打开“番茄小镇”。"
+    echo "⚠️ 已安装；如未自动打开，请解锁后手动打开“什锦铺”。"
     ;;
   ok)
     echo "✅ 完成，App 已启动。"

@@ -4,7 +4,6 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api.dart';
-import 'api/media_cache.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'frb_generated.dart';
@@ -65,7 +64,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1242206233;
+  int get rustContentHash => -284957787;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -87,13 +86,8 @@ abstract class RustLibApi extends BaseApi {
     required String filterPath,
     required String runtimeDir,
     required int port,
+    required bool lanShare,
     required String mockUpstreamOrigin,
-  });
-
-  Future<String> crateApiMediaCachePrepareMedia({
-    required String url,
-    required String keyHex,
-    required String cacheDir,
   });
 
   Future<BridgeResponse> crateApiRequest({
@@ -186,6 +180,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String filterPath,
     required String runtimeDir,
     required int port,
+    required bool lanShare,
     required String mockUpstreamOrigin,
   }) {
     return handler.executeNormal(
@@ -197,6 +192,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(filterPath, serializer);
           sse_encode_String(runtimeDir, serializer);
           sse_encode_u_16(port, serializer);
+          sse_encode_bool(lanShare, serializer);
           sse_encode_String(mockUpstreamOrigin, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
@@ -216,6 +212,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           filterPath,
           runtimeDir,
           port,
+          lanShare,
           mockUpstreamOrigin,
         ],
         apiImpl: this,
@@ -231,46 +228,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "filterPath",
       "runtimeDir",
       "port",
+      "lanShare",
       "mockUpstreamOrigin",
     ],
   );
-
-  @override
-  Future<String> crateApiMediaCachePrepareMedia({
-    required String url,
-    required String keyHex,
-    required String cacheDir,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(url, serializer);
-          sse_encode_String(keyHex, serializer);
-          sse_encode_String(cacheDir, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 4,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiMediaCachePrepareMediaConstMeta,
-        argValues: [url, keyHex, cacheDir],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiMediaCachePrepareMediaConstMeta =>
-      const TaskConstMeta(
-        debugName: "prepare_media",
-        argNames: ["url", "keyHex", "cacheDir"],
-      );
 
   @override
   Future<BridgeResponse> crateApiRequest({
@@ -294,7 +255,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 4,
             port: port_,
           );
         },
@@ -323,7 +284,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 5,
             port: port_,
           );
         },
@@ -351,7 +312,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 6,
             port: port_,
           );
         },
@@ -378,7 +339,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 7,
             port: port_,
           );
         },
@@ -405,7 +366,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 8,
             port: port_,
           );
         },
@@ -432,7 +393,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 9,
             port: port_,
           );
         },

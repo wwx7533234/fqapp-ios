@@ -29,7 +29,7 @@ case "${1:-}" in
   --launch-only) LAUNCH_ONLY=1 ;;
 esac
 
-FLUTTER="${FLUTTER:-$HOME/flutter/flutter/bin/flutter}"
+FLUTTER="${FLUTTER:-$HOME/flutter-3.50/bin/flutter}"
 if [ ! -x "$FLUTTER" ]; then
   FLUTTER="$(command -v flutter || true)"
 fi
@@ -77,7 +77,7 @@ if [ "$RUNNER_ID" != "$BUNDLE_ID" ]; then
   exit 3
 fi
 if [ "$LAUNCH_ONLY" -eq 1 ]; then
-  echo "==> 启动 番茄小镇..."
+  echo "==> 启动 什锦铺..."
   xcrun devicectl device process launch --device "$DEVICE_UDID" "$BUNDLE_ID"
   exit $?
 fi
@@ -96,6 +96,9 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   echo "检查通过：可以开始构建并安装。"
   exit 0
 fi
+
+echo "==> 准备 iOS 预编译核心..."
+bash "$APP_DIR/scripts/prepare_ios_core.sh"
 
 echo "==> xcodebuild（Release，自动签名）..."
 xcodebuild \
@@ -123,9 +126,9 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 echo "==> 安装到 iPhone..."
 xcrun devicectl device install app --device "$DEVICE_UDID" "$APP"
 
-echo "==> 启动 番茄小镇..."
+echo "==> 启动 什锦铺..."
 xcrun devicectl device process launch --device "$DEVICE_UDID" "$BUNDLE_ID" || {
-  echo "App 已安装但未能自动启动；请在 iPhone 上手动打开“番茄小镇”。" >&2
+  echo "App 已安装但未能自动启动；请在 iPhone 上手动打开“什锦铺”。" >&2
 }
 
 echo

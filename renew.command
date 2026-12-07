@@ -1,8 +1,8 @@
 #!/bin/bash
-# Double-clickable Terminal fallback for renewing 番茄小镇.
+# Double-clickable Terminal fallback for renewing 什锦铺.
 cd "$(dirname "$0")" || exit 1
 
-echo "正在续签番茄小镇（构建 + 签名 + 安装）..."
+echo "正在续签什锦铺（构建 + 签名 + 安装）..."
 ./scripts/renew_fqapp.sh
 status=$?
 

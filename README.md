@@ -1,188 +1,181 @@
-<p align="center">
-  <img src="screenshots/icon.jpg" width="112" alt="番茄小镇">
-</p>
-
-<h1 align="center">番茄小镇 · fqapp iOS</h1>
+> **本仓库的 iOS 分支**：已同步上游 `1.0.207+212`（什锦铺）。上游目前没有官方 iPhone 安装包；本分支提供 iOS 构建/自签脚本与说明，见 [IOS.md](IOS.md)、[IOS_PORT.md](IOS_PORT.md)。公开内容不包含签名证书、描述文件或签名 IPA。
 
 <p align="center">
-  <strong>fqapp（Android）的非官方 iOS 移植版</strong><br>
-  Flutter + Rust + Swift · 小说 / 短剧 / 漫剧 / 漫画 / 听书
+  <img src="assets/images/app_logo.webp" width="120" alt="什锦铺">
 </p>
 
-> ## 来源声明
->
-> 本项目是 GitHub 上 **[ch6vip/fqapp](https://github.com/ch6vip/fqapp)** 的 **非官方 iOS 移植版**。
->
-> - 上游是一个面向 **Android** 的 Flutter + Rust 内容聚合客户端，**上游 README 明确说明没有 iOS 版**。
-> - 本仓库的 Dart UI、Rust 核心、资源与测试来自上游源码快照
->   `e43762d0ba9b192b5e8cb7db24a5b6e06f2216e3`，按 **GPL-3.0** 继续开源。
-> - Android 侧的 Kotlin 平台层已在本仓库中改写为 Swift；iOS Runner、CENC 播放方案和
->   iOS 构建/签名脚本为本仓库新增。
-> - 本项目与上游作者**没有隶属或授权关系**，不代表上游官方立场。
-> - 原样保留的上游说明见 [`README-UPSTREAM.md`](README-UPSTREAM.md)，修改清单见
->   [`NOTICE.md`](NOTICE.md)。
+<h1 align="center">什锦铺</h1>
 
-![番茄小镇 iOS 首页](screenshots/home.jpg)
+<p align="center">
+  <strong>让阅读和追剧，简单一点。</strong><br>
+  小说 · 听书 · 短剧 · 漫剧 · 漫画
+</p>
 
-## 下载未签名 IPA
+<p align="center">
+  <a href="https://github.com/ch6vip/novel-sound/releases/latest"><img src="https://img.shields.io/github/v/release/ch6vip/novel-sound?label=Release&color=E89B35" alt="最新版本"></a>
+  <img src="https://img.shields.io/badge/Android%20%7C%20Windows-087E8B" alt="支持 Android 和 Windows">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 开源协议"></a>
+</p>
 
-[**Releases → 未签名 IPA**](https://github.com/wwx7533234/fqapp-ios/releases/latest)
+<p align="center">
+  <a href="#主要功能">主要功能</a> ·
+  <a href="#下载与安装">下载安装</a> ·
+  <a href="#常见问题">常见问题</a> ·
+  <a href="DEVELOPMENT.md">开发文档</a>
+</p>
 
-发布页提供 **未签名 IPA**：`fqapp-ios-1.0.121-unsigned.ipa`。仓库和 Release 都**不包含**
-已签名版本、Apple 开发证书或描述文件；请使用你自己的 Apple ID 签名后安装。
+---
 
-- 版本：**1.0.121 (126)**
-- 显示名称：**番茄小镇**
-- Bundle ID：`com.weixiaoxun.tomatotown`（Sideloadly 请勾选 **Change Bundle ID**，或在 Xcode 里改成你自己的唯一 ID）
-- 最低系统：iOS 15
-- SHA256：`22509c21ebdd888ce91b8bf6bc39ce1b22dd1cad816811c55d5b2154f8b6a3df`
+什锦铺是一款支持 **安卓和 Windows** 的开源阅读与影音应用。在线看故事，也能导入自己的电子书，把喜欢的作品和进度留在书架里。
 
-> **换 Bundle ID 前请先备份。** Bundle ID 同时决定 iOS Keychain 的访问组；
-> 换 ID 后旧书架/历史可能读不到。恢复步骤见 [RECOVERY.md](RECOVERY.md)。
+## 主要功能
 
-安装方式：**Sideloadly / AltStore / Xcode** 任选其一。免费 Apple ID 的签名有效期为 7 天，
-到期重新签名即可；不要删除 App，否则会丢失书架、进度和缓存。详细步骤见
-[`IOS_PORT.md`](IOS_PORT.md)。
+### 📖 看小说，听故事
 
-## 这是什么
+- 在线阅读小说，也能导入 TXT / EPUB 电子书。
+- 字体、字号、翻页方式随心调，支持深色、纯黑和墨水屏模式。
+- 支持系统朗读和真人有声书，可调倍速、定时停止、后台播放。
 
-这是把 fqapp 的 Flutter UI 与 Rust 核心真正编译到 iOS 的移植版，不是 Android 模拟器、
-不是 WebView 套壳：
+### 🎬 追短剧，看漫画
 
-- UI：同一份 Flutter/Dart 页面，使用 Flutter iOS 引擎原生渲染；
-- 核心：同一份 Rust 业务逻辑，编译为 `fqapi_core.framework`（arm64 iOS）；
-- 平台层：Android 的 Kotlin 插件全部改写为 Swift（AVPlayer、AVSpeechSynthesizer、
-  UIKit、UniformTypeIdentifiers 等）；
-- 播放：AVPlayer + FlutterTexture；CENC 媒体由 Rust 解密后交给 AVPlayer；
-- 打包：iOS `.app` / IPA，不含 Android 运行时、APK、DEX 或 `.so`。
+- 短剧、漫剧、漫画集中浏览，按作品名称或编号搜索。
+- 自动保存阅读和播放进度，下次打开接着看。
 
-## 功能
+### 📚 整理书架，离线慢慢看
 
-| 功能 | 状态 |
-| --- | --- |
-| 首页推荐、分类、搜索、详情、评论 | ✅ |
-| 小说阅读（分页/滚动、排版、章节、缓存） | ✅ |
-| 短剧 / 漫剧 / 听书（CENC、倍速、续播） | ✅ |
-| 漫画阅读 | ✅ |
-| 系统朗读（AVSpeechSynthesizer） | ✅ |
-| 阅读亮度、常亮、字体导入 | ✅ |
-| TXT 导出、系统分享、备份导入导出 | ✅ |
-| 后台音频 / 锁屏控制 | ✅ 已实现，真机待人工验收 |
-| 音量键翻页 | ❌ iOS 不提供应用级拦截 |
-| 海信墨水屏全刷 | ❌ 仅 Android 厂商接口 |
+- 收藏喜欢的作品，分组整理，导出备份后可在新设备恢复。
+- 提前下载内容，没网时继续阅读或播放。
 
-## 架构
+## 下载与安装
 
-```text
-┌──────────────────────────── iPhone (iOS 15+) ────────────────────────────┐
-│  Flutter/Dart UI (lib/)  ── Flutter iOS engine (Metal/Impeller)          │
-│        │ flutter_rust_bridge (FFI)                                       │
-│  fqapi_core.framework (Rust, arm64 iOS)                                  │
-│        │ 设备注册 / 上游签名 / 回环 HTTP / CENC 解密 / 缓存               │
-│  Swift 平台层 (ios/Runner/)                                              │
-│        ├─ AVPlayer + FlutterTexture                                      │
-│        ├─ AVSpeechSynthesizer                                            │
-│        ├─ UIScreen / UIDevice / UIDocumentPicker                          │
-│        └─ UIActivityViewController / Keychain                            │
-└──────────────────────────────────────────────────────────────────────────┘
-```
+前往 [**下载最新版**](https://github.com/ch6vip/novel-sound/releases/latest) 获取安装包和更新说明。
 
-### 与 Android 版的差异
-
-| 层 | Android 上游 | 本仓库 iOS |
+| 平台 | 系统要求 | 下载 |
 | --- | --- | --- |
-| UI | Flutter/Dart | 同一份 Dart，Flutter iOS 引擎 |
-| 平台插件 | Kotlin/Java | Swift |
-| 播放器 | ExoPlayer + CENC DataSource | AVPlayer + Rust 解密缓存 |
-| 系统朗读 | Android TextToSpeech | AVSpeechSynthesizer |
-| 核心库 | `libfqapi_core.so`（ELF） | `fqapi_core.framework`（Mach-O） |
-| 包格式 | APK | `.app` / IPA |
+| 安卓 | Android 7.0 及以上 | [推荐安装包](https://github.com/ch6vip/novel-sound/releases/latest/download/app-arm64-v8a-release.apk) |
+| Windows | Windows 10 / 11，64 位 | [进入下载页](https://github.com/ch6vip/novel-sound/releases/latest) |
 
-CENC 短剧/听书在 iOS 上的处理：`NativePlayer.create(url, keyHex)` 会先让 Rust 把整集
-下载（或读取离线文件）并解密到 `Library/Caches/media_cache/`，再交给 AVPlayer 播放。
-首次播放会等待整集解密；明文缓存不进 iCloud 备份，系统可回收。
+- **安卓**：大多数手机选择推荐安装包；旧款 32 位设备使用[备用安装包](https://github.com/ch6vip/novel-sound/releases/latest/download/app-armeabi-v7a-release.apk)。
+- **Windows**：下载 Windows 压缩包，完整解压后打开 `fqapp.exe`，保留同目录的其他文件。更多用法见 [Windows 说明](WINDOWS.md)。
 
-## 构建
+Linux / Arch 社区移植正在推进，见 [#308](https://github.com/ch6vip/novel-sound/issues/308)。目前没有正式的 Linux、iPhone 或 Mac 安装包。
 
-### 前置
+### 开始使用
 
-- macOS + Xcode 27（iOS 15+ SDK）
-- Flutter 3.47.x / Dart 3.13.x
-- Rust stable，安装 iOS 目标：
-  ```bash
-  rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-  ```
-- CocoaPods 1.15.2+（Ruby 2.6 环境的 `RUBYOPT=-rlogger` 处理见 [`IOS_PORT.md`](IOS_PORT.md)）
+1. **找作品**：在首页浏览，或搜索作品名称、编号。
+2. **导入自己的书**：在书架菜单选择「导入图书」，打开 TXT / EPUB 文件。
+3. **下载小说**：在作品详情点「下载」，在「我的 → 离线缓存」管理已下载内容。
 
-### 步骤
+看小说时点击屏幕中间，可以调整阅读设置。主题和听书选项在「我的 → 设置」；经典主题点击右上角齿轮。
 
-```bash
-flutter pub get
-./scripts/build_rust_ios.sh          # 生成 ios/fqapi_core/fqapi_core.xcframework
-cd ios && pod install && cd ..
-flutter build ios --simulator --debug
+## 常见问题
+
+<details>
+<summary><b>没网也能用吗？</b></summary>
+
+可以看已导入的电子书、读已缓存的章节、播放已下载的媒体。只有已下载完成的内容才能离线使用，搜索和获取新内容仍需要联网。启动时可选择「离线阅读」。
+
+</details>
+
+<details>
+<summary><b>一直加载、搜索失败或播放不了，怎么办？</b></summary>
+
+先检查网络，换个网络或重启应用再试。在线内容依赖第三方服务，对方调整或网络波动可能导致暂时不可用。
+
+持续失败请[反馈问题](https://github.com/ch6vip/novel-sound/issues)，附上应用版本、设备型号、作品名称或编号，以及错误截图。
+
+</details>
+
+<details>
+<summary><b>使用代理或广告过滤时提示设备注册连接失败，重试无效？</b></summary>
+
+首次使用在线内容时，应用需要通过 HTTPS 连接 `log.snssdk.com:443` 完成上游设备注册。部分广告过滤规则会把该域名归为日志服务并拒绝连接；在规则未改变时，重复点击重试仍会失败。该提示也可能由 DNS、连接或上游服务异常引起，不能仅凭 TLS 错误断定被拦截。
+
+无需关闭代理、TUN/VPN 或全部广告过滤。先在代理／DNS 过滤工具中查看该域名的请求记录；如果明确命中拒绝规则，仅为 **`log.snssdk.com`** 添加允许例外，优先于拒绝规则，并继续使用你选择的出口。不要放行整个 `snssdk.com` 域名族。
+
+对于 Clash / Mihomo，将精确域名规则插入现有 `rules` 列表并置于广告拒绝规则之前，策略选用你已有的适用出口。支持 `prepend` 规则扩展的客户端（如 Clash Verge Rev）也可按下例配置；**仅在你希望该域名直连时**使用 `DIRECT`：
+
+```yaml
+prepend:
+  - DOMAIN,log.snssdk.com,DIRECT
 ```
 
-`fqapi_core.xcframework` 是构建产物，**不提交到仓库**；首次构建必须先跑
-`scripts/build_rust_ios.sh`。
+若该域名需要经代理连接，把 `DIRECT` 换成你已有的代理策略组名称；请勿照抄他人的代理端口。保存并应用配置后，确认该规则位于广告拒绝规则之前，再回应用点击重试。DNS 层过滤也需要在对应工具中添加精确域名例外。
 
-### 真机安装
+应用按配置使用网络出口，不会自动改写过滤规则、绕过显式代理、忽略证书校验或把失败的 HTTPS 降为 HTTP。若允许后仍失败，请反馈应用版本、失败时间及脱敏后的域名／命中规则；不要公开代理订阅、凭据、完整签名 URL 或设备标识。已导入／缓存的内容仍可离线阅读。
 
-仓库不含任何签名证书、描述文件或已签名 IPA。推荐用 Xcode 自动签名：
+</details>
 
-1. 打开 `ios/Runner.xcworkspace`；
-2. Runner → Signing & Capabilities，勾选自动签名并选择你的 Team；
-3. 把 Bundle Identifier 改成你自己的唯一值（当前示例为 `com.weixiaoxun.tomatotown`）；
-4. 连接 iPhone 后 Run。
+<details>
+<summary><b>换设备怎么搬书架和进度？</b></summary>
 
-也可以使用 `scripts/install_to_iphone.sh`（需要本机 Xcode 已登录 Apple ID）：
+在「我的 → 备份与导入」导出备份文件，传到新设备后选择「从备份文件恢复」，预览并确认。
 
-```bash
-./scripts/install_to_iphone.sh
-```
+也可以在「我的 → 备份与导入 → 多端同步」选择 WebDAV，填写 HTTPS 地址和凭据，选择目录并预览后保存。其他设备选择同一个目录。关闭自动同步后，可以在此页点「立即同步」。多端同步合并番茄收藏、阅读播放记录和已看剧集。坚果云等缺少强 ETag 的服务请选择「WebDAV 兼容模式」，并让所有设备使用同一模式和目录。
 
-完整的签名、续签、无线调试和排错说明见 **[IOS_PORT.md](IOS_PORT.md)**。
+备份包含收藏、书架分组、已保存的阅读和播放进度、已看剧集；不包含本地电子书、下载缓存、阅读时长、划线和设置。导出前先退出阅读或暂停播放，让进度保存，本地书文件请单独保留。
 
-## 已验证
+</details>
 
-- 模拟器 iPhone 18 Pro（iOS 27）冷启动，Rust 核心 `running` / `backend healthy`，
-  首页从真实上游加载；
-- 集成测试覆盖：首页/短剧/书架切换、真实短剧 CENC 内联播放、AVPlayer → FlutterTexture、
-  AVSpeechSynthesizer、阅读亮度、真实小说阅读页、TXT 导出；
-- Rust 离线 CENC 夹具验证 `prepare_media` 解密结果与独立实现一致；
-- 相关 Dart 单元测试 68 个通过；
-- 真机 iPhone 安装、签名、启动并加载首页（详细记录见 IOS_PORT.md）。
+<details>
+<summary><b>系统朗读没有声音？</b></summary>
 
-## 目录
+检查媒体音量，并确认设备安装了语音引擎和中文音色。在「设置 → 听书 → 系统朗读」选择可用语音；Windows 用户可在系统语音设置中安装中文音色。
 
-```text
-lib/                 Flutter 页面、服务、模型（来自上游）
-rust/                Rust 核心（来自上游 + iOS media_cache）
-native/              Android C 加密核心（上游）
-android/             Android 工程（上游）
-ios/                 iOS Runner、Swift 平台层、fqapi_core pod
-scripts/             构建、Rust iOS 框架、安装、打包脚本
-integration_test/    iOS 端到端测试
-test/                上游 Dart 测试
-screenshots/         README 截图
-IOS_PORT.md          iOS 移植、构建、签名与续签说明
-NOTICE.md            来源、版权与修改说明
-README-UPSTREAM.md   上游原始 README
-```
+</details>
 
-## 已知限制
+## 参与与支持
 
-- 免费 Apple ID 的签名只有 7 天，需要定期重新签名；仓库不保存签名材料。
-- iOS 不允许应用拦截音量键，阅读页的音量键翻页不可用。
-- 更完整的后台播放、字体选择器、分享面板仍需真机人工验收。
-- 本项目仅供个人学习研究，**不要上架 App Store，不要分发 IPA 或内容资源**。
+使用中遇到问题，或有想要的功能，欢迎[提交反馈](https://github.com/ch6vip/novel-sound/issues)。想一起改进项目，可以查看[贡献指南](CONTRIBUTING.md)和[开发文档](DEVELOPMENT.md)。
 
-## 许可证
+### 🤝 QQ 交流群
 
-本项目整体以 **GPL-3.0** 发布，见 [`LICENSE`](LICENSE)。上游代码版权归
-**Copyright (C) 2026 ch6vip** 所有；本仓库的 iOS 移植修改同样按 GPL-3.0 授权。
+欢迎加入 **什锦铺** 交流群，分享使用心得、交流问题。用 QQ 扫码，或搜索群号 **726870896** 加入。
 
-上游：<https://github.com/ch6vip/fqapp>
+<p align="center">
+  <a href=".github/qq-group.jpg">
+    <img src=".github/qq-group.jpg" width="320" alt="QQ 交流群：什锦铺，群号 726870896">
+  </a>
+</p>
 
-内容免责声明：本项目不内置、不分发任何内容资源；在线内容来自第三方公开接口，
-版权归原权利方所有。使用产生的一切后果由使用者自行承担。
+### ❤️ 赞助
+
+如果什锦铺让你的阅读和追剧更方便，欢迎点个 [⭐ Star](https://github.com/ch6vip/novel-sound/stargazers)。也可以通过[爱发电](https://afdian.com/a/ch6vip)、微信或支付宝请作者喝杯咖啡，支持后续更新。
+
+<p align="center">
+  <a href=".github/wechat.png">
+    <img src=".github/wechat.png" width="640" alt="赞助什锦铺：微信支付和支付宝收款码">
+  </a>
+</p>
+
+点击图片可查看原图，方便扫码。
+
+## 👥 贡献者
+
+感谢每一位参与改进什锦铺的朋友。
+
+<a href="https://github.com/ch6vip/novel-sound/graphs/contributors">
+  <img src=".github/contributors.svg" alt="贡献者">
+</a>
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&theme=dark&legend=top-left">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left">
+    <img src="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left" alt="什锦铺 Star History">
+  </picture>
+</a>
+
+## 致谢与许可
+
+感谢 [Wenku8 界面项目](assets/licenses/wenku8/PORTING.md)与 [LINUX DO](https://linux.do/) 社区。
+
+App 本体采用 [GPL-3.0](LICENSE) 开源协议，Copyright © 2026 ch6vip。
+
+核心以预编译二进制随仓分发，源码不公开。九份成品库（含 iOS 真机与两种模拟器架构）直接存放在 [prebuilt/core](prebuilt/core/)，文件名中的版本对应 App 版本。本地构建直接使用仓内成品，不需要 Rust 工具链或私仓权限；FRB 生成的 Dart 绑定仍是开源壳的一部分。iOS 未签名 IPA 与模拟器验证见 [IOS.md](IOS.md)。今后的代码贡献限于 App 壳与本仓公开的原生适配，见[贡献指南](CONTRIBUTING.md)。第三方组件仍按各自许可与署名分发。
+
+在线内容来自第三方，版权归各自权利人。本项目与内容提供方无隶属关系，不托管作品，不绕过付费或访问权限。
+
+书架、进度和缓存保存在设备上。如开启 AI 校对或云端同步，相关内容会发送到你选择的服务，使用前请阅读应用内说明。

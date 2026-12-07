@@ -1,10 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/physics.dart' show ClampedSimulation;
 
+import '../../services/app_theme.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/reader_underline_store.dart';
+import 'reader_bookmark_ribbon.dart';
 import 'reader_chapter_layout.dart';
 import 'reader_page_curl.dart';
 import 'reader_illustration.dart';
@@ -24,11 +28,15 @@ class ReaderChapterTurn {
   /// The page on screen when the turn started.
   final ReaderTextPage page;
   final ReaderLayoutSpec spec;
+  final bool bookmarked;
+  final Color? bookmarkColor;
 
   const ReaderChapterTurn({
     required this.direction,
     required this.page,
     required this.spec,
+    this.bookmarked = false,
+    this.bookmarkColor,
   });
 }
 
@@ -66,11 +74,35 @@ class ReaderPagedView extends StatefulWidget {
   /// Page-turn animation; see [ReaderPageTurnStyle].
   final ReaderPageTurnStyle turnStyle;
 
+  /// Auto-read preview distance in logical pixels for the current page.
+  ///
+  /// The host owns this notifier and resets it after committing a page.
+  final ValueListenable<double>? autoReadProgress;
+
+  /// First page of the adjacent chapter, supplied by the host so the last page
+  /// can show the same preview surface before crossing a chapter boundary.
+  final ReaderTextPage? autoReadNextPage;
+  final ReaderLayoutSpec? autoReadNextSpec;
+
+  /// Seam color for the top-down auto-read preview. Null follows the theme.
+  final Color? autoReadAccentColor;
+
+  /// Paints the complete text-free page background under auto-read previews.
+  ///
+  /// The returned widget must fill its constraints and include the normal base
+  /// color, custom image/overlay, and any texture. Preview text is painted
+  /// transparently above it, so an opaque result also masks the outgoing page.
+  final WidgetBuilder? autoReadBackgroundBuilder;
+
   /// 滑动直翻：开启后 PageView 不跟随手指（无翻页过渡预览/动画），改为检测
   /// 水平滑动越过阈值时直接翻页（见 [_wrapSwipe]）。仅分页模式有意义。
   final bool instantSwipe;
 
   final Color backgroundColor;
+
+  /// Saved marks belong to page surfaces, including their animated copies.
+  final Set<int> bookmarkedPages;
+  final Color? bookmarkColor;
 
   /// Optional stop after the final chapter only. Between chapters, turning
   /// past the last/first text page requests the next/previous chapter directly.
@@ -94,8 +126,15 @@ class ReaderPagedView extends StatefulWidget {
     required this.onBoundary,
     required this.onDragStart,
     required this.turnStyle,
+    this.autoReadProgress,
+    this.autoReadNextPage,
+    this.autoReadNextSpec,
+    this.autoReadAccentColor,
+    this.autoReadBackgroundBuilder,
     this.instantSwipe = false,
     required this.backgroundColor,
+    this.bookmarkedPages = const {},
+    this.bookmarkColor,
     this.endPage,
     this.onBookEnd,
     this.chapterTurn,
@@ -116,7 +155,7 @@ class ReaderPagedView extends StatefulWidget {
 
 /// One in-chapter curl turn: the pages the peel travels between. The
 /// progress lives on [_curlAnimation] (animated turns) or is written to it
-/// directly (drag turns), and the overlay reads it through [_curlCurved].
+/// directly (drag turns), and the overlay reads it as-is.
 class _CurlTurn {
   final int direction;
   final int fromIndex;
@@ -127,6 +166,47 @@ class _CurlTurn {
     required this.fromIndex,
     required this.toIndex,
   });
+}
+
+class _QueuedPageTurn {
+  final int direction;
+  final bool animate;
+
+  const _QueuedPageTurn(this.direction, {required this.animate});
+}
+
+class _ReaderPageScrollPhysics extends PageScrollPhysics {
+  const _ReaderPageScrollPhysics({super.parent});
+
+  @override
+  _ReaderPageScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ReaderPageScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) {
+    final width = position.viewportDimension;
+    if (width <= 0) return null;
+    final page = position.pixels / width;
+    // A release at a page boundary has nowhere to settle. Running a spring
+    // with identical clamp bounds can leave an invisible scroll activity.
+    final aligned =
+        (position.pixels - page.round() * width).abs() <=
+        toleranceFor(position).distance;
+    final simulation = super.createBallisticSimulation(
+      position,
+      aligned ? 0 : velocity,
+    );
+    if (simulation == null || aligned) return simulation;
+    // A fast release can drive the spring past its target and reveal a third page.
+    return ClampedSimulation(
+      simulation,
+      xMin: page.floorToDouble() * width,
+      xMax: page.ceilToDouble() * width,
+    );
+  }
 }
 
 class ReaderPagedViewState extends State<ReaderPagedView>
@@ -142,21 +222,49 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   Drag? _pageDrag;
   int _pageDragFrom = 0;
   int? _pageDragDirection;
+  static const _maxQueuedTurns = 3;
+  final List<_QueuedPageTurn> _queuedTurns = [];
+  int _queuedTurnGeneration = 0;
+  bool _queuedSwipeCapture = false;
+  bool _queuedDrainScheduled = false;
+  int? _queuedSwipePointer;
+  double _queuedSwipeStartDx = 0;
+  double _queuedSwipeStartDy = 0;
+  double _queuedSwipeLastDx = 0;
+  double _queuedSwipeLastDy = 0;
+  int? _queuedSwipeDirection;
+  bool _queuedSwipeCancelled = false;
+
+  /// 起手瞬间的手指位置与页面位移。滑动翻页的位移量按「起手以来的手指
+  /// 位移」计算，这样下一页总是从屏幕边沿滑进来，而不是在按下的一瞬间
+  /// 就把接缝钉到触点位置（触点不在边沿时会凭空跳一大段）。
+  double _pageDragAnchorDx = 0;
+  double _pageDragStartPixels = 0;
+
+  late bool _einkMode;
+  bool _einkChapterCompletionScheduled = false;
+
+  ReaderPageTurnStyle get _effectiveTurnStyle =>
+      _einkMode ? ReaderPageTurnStyle.none : widget.turnStyle;
+
+  ReaderPageTurnStyle _turnStyleFor({required bool animate}) =>
+      animate ? _effectiveTurnStyle : ReaderPageTurnStyle.none;
 
   bool get _followsFinger =>
       !widget.instantSwipe &&
-      (widget.turnStyle == ReaderPageTurnStyle.slide ||
-          widget.turnStyle == ReaderPageTurnStyle.cover);
+      (_effectiveTurnStyle == ReaderPageTurnStyle.slide ||
+          _effectiveTurnStyle == ReaderPageTurnStyle.cover);
 
   /// Drives the chapter-boundary slide. Short and not interruptible: the host
   /// commits the chapter switch when it finishes.
   late final AnimationController _chapterTurnAnimation;
 
-  /// Drives the 仿真卷页 turn. Point/keys/auto-turn animate it 0 -> 1;
-  /// a drag writes the finger position into it directly and releases with
-  /// animateTo. The curved view is what the overlay paints.
+  /// Drives the 仿真卷页 turn. Point/keys/auto-turn animate it 0 -> 1,
+  /// linear like Legado's Scroller; a drag writes the finger position into
+  /// it directly and the overlay paints it as-is — no easing, so the fold
+  /// follows the finger 1:1. Release completes unless the last drag move
+  /// retreated (Legado's isCancel): no distance threshold, no fling.
   late final AnimationController _curlAnimation;
-  late final CurvedAnimation _curlCurved;
   _CurlTurn? _curlTurn;
   bool _curlDragging = false;
   double _curlDragStartDx = 0;
@@ -164,13 +272,19 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   bool _curlDragLocked = false;
   int? _curlDragEdge;
 
+  /// Legado's isCancel, recomputed on every drag move: true when the last
+  /// move retreated, false when it advanced.
+  bool _curlDragCancelled = false;
+
   bool get _animatesChapterTurn =>
       widget.chapterTurn != null &&
-      widget.turnStyle != ReaderPageTurnStyle.none;
+      _effectiveTurnStyle != ReaderPageTurnStyle.none;
 
   @override
   void initState() {
     super.initState();
+    _einkMode = einkModeNotifier.value;
+    einkModeNotifier.addListener(_onEinkModeChanged);
     _chapterTurnAnimation = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 220),
@@ -178,10 +292,6 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _curlAnimation = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
-    );
-    _curlCurved = CurvedAnimation(
-      parent: _curlAnimation,
-      curve: Curves.easeOutCubic,
     )..addStatusListener(_onCurlStatus);
 
     // The chapter load swaps the whole content subtree, so a boundary turn
@@ -209,18 +319,71 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   void _onCurlStatus(AnimationStatus status) {
     final turn = _curlTurn;
     if (turn == null || _curlDragging) return;
-    if (status == AnimationStatus.completed) {
-      _controller.jumpToPage(turn.toIndex);
-    }
     if (status == AnimationStatus.completed ||
         status == AnimationStatus.dismissed) {
-      // Completed: the jump already tells the host to rebuild; dismissed is
-      // a cancelled drag curl settling back to 0, where nothing else
-      // rebuilds, so the overlay is dropped here.
+      // Decide by VALUE, not by status: the controller's terminal status
+      // follows its sticky `_direction` (last forward/reverse), not the
+      // value it settled at. Drags only write `.value`, so `_direction`
+      // stays forward forever and a cancel `animateTo(0)` still reports
+      // `completed` — jumping on status alone turned the page even when
+      // the curl visibly settled back to 0.
+      if (_curlAnimation.value > 0.5) {
+        _controller.jumpToPage(turn.toIndex);
+      }
+      // Settled at 1: the jump already tells the host to rebuild;
+      // settled at 0: a cancelled drag curl, nothing else rebuilds, so
+      // the overlay is dropped here.
       _curlTurn = null;
       _turning = false;
       if (mounted) setState(() {});
+      _drainQueuedTurns();
     }
+  }
+
+  void _onEinkModeChanged() {
+    final eink = einkModeNotifier.value;
+    if (!mounted || eink == _einkMode) return;
+    _einkMode = eink;
+
+    if (eink) {
+      _cancelPageDrag();
+      _queuedTurnGeneration++;
+      _queuedTurns.clear();
+      _queuedDrainScheduled = false;
+      _cancelQueuedSwipe();
+      _curlTurn = null;
+      _curlDragging = false;
+      _turning = false;
+      _curlAnimation.stop(canceled: true);
+      _curlAnimation.value = 0;
+      _chapterTurnAnimation.stop(canceled: true);
+      _chapterTurnAnimation.value = 0;
+      if (_controller.hasClients) {
+        final committed = widget.pageIndex.clamp(0, _itemCount - 1);
+        _controller.jumpToPage(committed);
+      }
+      setState(() {});
+      if (widget.chapterTurn != null) {
+        _completeChapterTurnForEink();
+      }
+      return;
+    }
+
+    setState(() {});
+    if (widget.chapterTurn != null && !_chapterTurnAnimation.isAnimating) {
+      _chapterTurnAnimation.forward(from: _chapterTurnAnimation.value);
+    }
+  }
+
+  void _completeChapterTurnForEink() {
+    if (_einkChapterCompletionScheduled) return;
+    _einkChapterCompletionScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _einkChapterCompletionScheduled = false;
+      if (mounted && _einkMode && widget.chapterTurn != null) {
+        widget.onChapterTurnCompleted?.call();
+      }
+    });
   }
 
   /// The controller can be briefly attached to two PageViews during a
@@ -245,6 +408,19 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     return width > 0 ? width : 1;
   }
 
+  /// True while a tap/drag/curl/boundary turn is still committing. The host
+  /// must not replace the layout under an in-flight PageView animation.
+  bool get isTurning =>
+      _turning ||
+      _boundaryPending ||
+      _pageDrag != null ||
+      _queuedTurns.isNotEmpty ||
+      _queuedDrainScheduled ||
+      _queuedSwipeCapture ||
+      (_attachedPosition?.isScrollingNotifier.value ?? false) ||
+      _chapterTurnAnimation.isAnimating ||
+      _curlAnimation.isAnimating;
+
   bool get _hasEndPage => !widget.hasNextChapter && widget.endPage != null;
   int get _itemCount => widget.layout.pages.length + (_hasEndPage ? 1 : 0);
 
@@ -252,6 +428,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _controller.hasClients &&
       (_attachedPage ?? _controller.initialPage.toDouble()) >=
           widget.layout.pages.length - .01;
+
+  /// The page the viewport is parked on, or null before the first layout.
+  /// Exposed so the host can verify a follow jump landed where it asked.
+  int? get currentPage => _attachedPage?.round();
 
   PageController _newController() =>
       PageController(initialPage: widget.pageIndex, keepPage: false);
@@ -262,13 +442,19 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (!identical(oldWidget.layout, widget.layout) ||
         oldWidget.hasPreviousChapter != widget.hasPreviousChapter ||
         oldWidget.hasNextChapter != widget.hasNextChapter ||
-        (oldWidget.endPage == null) != (widget.endPage == null)) {
+        (oldWidget.endPage == null) != (widget.endPage == null) ||
+        oldWidget.turnStyle != widget.turnStyle ||
+        oldWidget.instantSwipe != widget.instantSwipe) {
       _cancelPageDrag();
       final oldController = _controller;
       _controller = _newController();
       _turning = false;
       _boundaryPending = false;
       _dragStartItem = null;
+      _queuedTurnGeneration++;
+      _queuedTurns.clear();
+      _queuedDrainScheduled = false;
+      _cancelQueuedSwipe();
       // A chapter rebuild invalidates the curl overlay's pages.
       _curlTurn = null;
       _curlDragging = false;
@@ -294,18 +480,22 @@ class ReaderPagedViewState extends State<ReaderPagedView>
 
   @override
   void dispose() {
+    einkModeNotifier.removeListener(_onEinkModeChanged);
     _cancelPageDrag();
+    _queuedTurnGeneration++;
+    _queuedTurns.clear();
     _chapterTurnAnimation.dispose();
     _curlAnimation.dispose();
     _controller.dispose();
     super.dispose();
   }
 
-  Future<void> turnPage(int direction) async {
-    if (_turning ||
-        _boundaryPending ||
-        _pageDrag != null ||
-        !_controller.hasClients) {
+  Future<void> turnPage(int direction, {bool animate = true}) async {
+    if (_turning) {
+      if (!_curlDragging) _queueTurn(direction, animate: animate);
+      return;
+    }
+    if (_boundaryPending || _pageDrag != null || !_controller.hasClients) {
       return;
     }
     final current = _attachedPage ?? _controller.initialPage.toDouble();
@@ -313,15 +503,19 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if ((current - current.round()).abs() > .01) return;
     final target = current.round() + direction;
     if (target < 0 || target >= _itemCount) {
+      _queuedTurns.clear();
       await _requestBoundary(direction);
       return;
     }
     final controller = _controller;
+    final style = _turnStyleFor(animate: animate);
     _turning = true;
     try {
-      if (widget.turnStyle == ReaderPageTurnStyle.none) {
+      if (style == ReaderPageTurnStyle.none) {
         controller.jumpToPage(target);
-      } else if (widget.turnStyle == ReaderPageTurnStyle.curl) {
+      } else if (style == ReaderPageTurnStyle.curl) {
+        // Reset before assigning the new turn so dismissed cannot clear it.
+        _curlAnimation.reset();
         // 卷页：PageView 本身不滑动，覆盖层把去页卷到目标页上；动画跑完
         // 时状态回调完成跳页与清理。
         setState(() {
@@ -331,7 +525,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
             toIndex: target,
           );
         });
-        await _curlAnimation.forward(from: 0);
+        await _curlAnimation.forward(from: 0).orCancel;
       } else {
         await controller.animateToPage(
           target,
@@ -339,23 +533,220 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           curve: Curves.easeOutCubic,
         );
       }
+    } on TickerCanceled {
+      // Changing the turn style or leaving the reader cancels the old curl.
+      // Complete its caller instead of leaving an awaited TickerFuture pending.
     } finally {
-      if (identical(controller, _controller)) _turning = false;
+      if (identical(controller, _controller)) {
+        _turning = false;
+        _drainQueuedTurns();
+      }
     }
+  }
+
+  void _queueTurn(int direction, {bool animate = true}) {
+    if (direction == 0) return;
+    final normalized = direction.sign;
+    if (_queuedTurns.length < _maxQueuedTurns) {
+      _queuedTurns.add(_QueuedPageTurn(normalized, animate: animate));
+    }
+  }
+
+  void _drainQueuedTurns() {
+    if (!mounted ||
+        _turning ||
+        _boundaryPending ||
+        _pageDrag != null ||
+        _curlDragging ||
+        _queuedDrainScheduled ||
+        _queuedTurns.isEmpty) {
+      return;
+    }
+    final turn = _queuedTurns.first;
+    final generation = _queuedTurnGeneration;
+    final controller = _controller;
+    _queuedDrainScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          generation != _queuedTurnGeneration ||
+          !identical(controller, _controller)) {
+        return;
+      }
+      _queuedDrainScheduled = false;
+      if (_turning || _boundaryPending || _pageDrag != null || _curlDragging) {
+        _drainQueuedTurns();
+        return;
+      }
+      if (_queuedTurns.isEmpty || !identical(_queuedTurns.first, turn)) {
+        _drainQueuedTurns();
+        return;
+      }
+      _queuedTurns.removeAt(0);
+      unawaited(turnPage(turn.direction, animate: turn.animate));
+    });
+  }
+
+  void _beginQueuedSwipe(Offset position) {
+    _queuedSwipeCapture = true;
+    _queuedSwipeStartDx = position.dx;
+    _queuedSwipeStartDy = position.dy;
+    _queuedSwipeLastDx = position.dx;
+    _queuedSwipeLastDy = position.dy;
+    _queuedSwipeDirection = null;
+    _queuedSwipeCancelled = false;
+  }
+
+  void _updateQueuedSwipe(Offset position) {
+    if (!_queuedSwipeCapture) return;
+    final dx = position.dx;
+    final dy = position.dy;
+    if (_queuedSwipeDirection == null) {
+      final totalDx = dx - _queuedSwipeStartDx;
+      final totalDy = dy - _queuedSwipeStartDy;
+      if (totalDx.abs() >= 6 && totalDx.abs() >= totalDy.abs()) {
+        _queuedSwipeDirection = totalDx < 0 ? 1 : -1;
+      }
+    } else {
+      final step = dx - _queuedSwipeLastDx;
+      if (step.abs() > 2) {
+        final direction = _queuedSwipeDirection!;
+        final retreated = direction > 0 ? step > 2 : step < -2;
+        final advanced = direction > 0 ? step < -2 : step > 2;
+        if (retreated) {
+          _queuedSwipeCancelled = true;
+        } else if (advanced) {
+          _queuedSwipeCancelled = false;
+        }
+      }
+    }
+    _queuedSwipeLastDx = dx;
+    _queuedSwipeLastDy = dy;
+  }
+
+  void _finishQueuedSwipe({double? threshold, bool curl = false}) {
+    if (!_queuedSwipeCapture) return;
+    final delta = _queuedSwipeLastDx - _queuedSwipeStartDx;
+    final vertical = (_queuedSwipeLastDy - _queuedSwipeStartDy).abs();
+    final direction = _queuedSwipeDirection;
+    final qualifies = curl
+        ? direction != null && !_queuedSwipeCancelled
+        : threshold != null &&
+              delta.abs() >= threshold &&
+              delta.abs() >= vertical;
+    _cancelQueuedSwipe();
+    if (qualifies) {
+      _queueTurn(
+        curl
+            ? direction!
+            : delta < 0
+            ? 1
+            : -1,
+      );
+    }
+  }
+
+  void _cancelQueuedSwipe() {
+    _queuedSwipeCapture = false;
+    _queuedSwipePointer = null;
+    _queuedSwipeDirection = null;
+    _queuedSwipeCancelled = false;
+  }
+
+  void _onQueuedSwipePointerDown(PointerDownEvent event) {
+    if (!_followsFinger ||
+        !_turning ||
+        _boundaryPending ||
+        widget.selection != null ||
+        _queuedSwipePointer != null) {
+      return;
+    }
+    _queuedSwipePointer = event.pointer;
+    _beginQueuedSwipe(event.position);
+  }
+
+  void _onQueuedSwipePointerMove(PointerMoveEvent event) {
+    if (_queuedSwipePointer == event.pointer) {
+      if (widget.selection != null) {
+        _cancelQueuedSwipe();
+        return;
+      }
+      _updateQueuedSwipe(event.position);
+    }
+  }
+
+  void _onQueuedSwipePointerUp(PointerUpEvent event) {
+    if (_queuedSwipePointer != event.pointer) return;
+    _queuedSwipePointer = null;
+    _finishQueuedSwipe(threshold: _viewportWidth * 0.2);
+    _drainQueuedTurns();
+  }
+
+  void _onQueuedSwipePointerCancel(PointerCancelEvent event) {
+    if (_queuedSwipePointer == event.pointer) _cancelQueuedSwipe();
   }
 
   /// 听书跟随翻页: lands on the page holding the estimated narration
   /// position. Jumps without animation — the narration keeps moving, an
   /// animated chase would lag behind forever.
   void followProgress(double progress) {
+    final pages = widget.layout.pages.length;
+    if (pages == 0) return;
+    followPage((progress * pages).floor());
+  }
+
+  /// 听书跟随翻页（精确）: lands on the page holding [offset].
+  ///
+  /// [followProgress] can only approximate this: the progress ratio is "read
+  /// characters / chapter characters", and page count is not a linear function
+  /// of it (titles, illustrations and paragraph spacing make pages hold
+  /// different amounts of text), so a proportional jump parks the reader a page
+  /// or two away from the sentence being read.
+  void followPage(int page) {
     if (_turning || _boundaryPending || !_controller.hasClients) return;
     final pages = widget.layout.pages.length;
     if (pages == 0) return;
-    final target = (progress * pages).floor().clamp(0, pages - 1);
+    final target = page.clamp(0, pages - 1);
     final current = _attachedPage ?? _controller.initialPage.toDouble();
     if ((current - target).abs() < 1) return;
     _controller.jumpToPage(target);
   }
+
+  /// 把页面寻址到正文字符 [offset] 所在的那一页，供听书跟随使用。
+  ///
+  /// 这是「寻址」而不是「逐页推进」：offset 就是正在读的那个字，它属于哪一页
+  /// 就停在哪一页，前后都允许。此前的「每 tick 最多进一页 / 只跟随前进」都是
+  /// 在补偿位置算错；位置准了就该拿掉 —— 拿掉之后，双击跳读跳到很远的一句，
+  /// 页面也能一步跟过去。
+  ///
+  /// [followProgress] 拿时间比例乘页数，隐含「每页字数一样多」，长段落章节里
+  /// 会提前翻；这里用排版阶段算出来的真实区间，没有那个假设。
+  void followOffset(int offset) {
+    if (_turning || _boundaryPending || !_controller.hasClients) return;
+    final pages = widget.layout.pages;
+    if (pages.isEmpty) return;
+    final target = widget.layout.pageForOffset(offset);
+    if (target < 0 || target >= pages.length) return;
+    final current = (_attachedPage ?? _controller.initialPage.toDouble())
+        .round()
+        .clamp(0, pages.length - 1);
+    if (target == current) return;
+    // 每 200ms 一次 tick，同一个目标不重复下发，否则 jumpToPage 会连着打断
+    // 翻页过程，内容是旧的、页码已经在跳。
+    final now = DateTime.now();
+    if (_lastFollowTarget == target &&
+        _lastFollowAt != null &&
+        now.difference(_lastFollowAt!) < const Duration(milliseconds: 600)) {
+      return;
+    }
+    _lastFollowTarget = target;
+    _lastFollowAt = now;
+    final page = _attachedPage ?? _controller.initialPage.toDouble();
+    if ((page - target).abs() < 1) return;
+    _controller.jumpToPage(target);
+  }
+
+  int? _lastFollowTarget;
+  DateTime? _lastFollowAt;
 
   Future<void> _requestBoundary(int direction) async {
     if (_boundaryPending) return;
@@ -387,9 +778,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         notification.dragDetails != null) {
       _overscroll = 0;
       _edgeNotified = false;
-      _dragStartItem = _controller.hasClients
-          ? _attachedPage?.round()
-          : null;
+      _dragStartItem = _controller.hasClients ? _attachedPage?.round() : null;
       widget.onDragStart();
     }
     if (notification is OverscrollNotification &&
@@ -414,65 +803,101 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   }
 
   Widget _wrapPageDrag(Widget child) {
-    if (!_followsFinger) return child;
+    final followsFinger = _followsFinger;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       dragStartBehavior: DragStartBehavior.down,
-      onHorizontalDragStart: (details) {
-        if (_turning || _boundaryPending) return;
-        final position = _attachedPosition;
-        if (position == null || !position.haveDimensions) return;
-        _pageDragFrom = _attachedPage!.round();
-        _pageDragDirection = null;
-        _pageDrag = position.drag(details, () => _pageDrag = null);
-      },
-      onHorizontalDragUpdate: (details) {
-        final drag = _pageDrag;
-        final position = _attachedPosition;
-        if (drag == null || position == null) return;
-        final delta = details.primaryDelta ?? 0;
-        if (delta == 0) return;
-        final direction = _pageDragDirection ??= delta < 0 ? 1 : -1;
-        final target = _pageDragFrom + direction;
-        if (target < 0 || target >= _itemCount) {
-          drag.update(details);
-          return;
-        }
-        // Anchor the seam to the finger in the stationary viewport, including
-        // when the finger reverses direction before release.
-        final width = position.viewportDimension;
-        final pixels =
-            (_pageDragFrom + (direction > 0 ? 1 : 0)) * width -
-            details.localPosition.dx.clamp(0.0, width);
-        final offset = position.pixels - pixels;
-        drag.update(
-          DragUpdateDetails(
-            sourceTimeStamp: details.sourceTimeStamp,
-            delta: Offset(offset, 0),
-            primaryDelta: offset,
-            globalPosition: details.globalPosition,
-            localPosition: details.localPosition,
-          ),
-        );
-      },
-      onHorizontalDragEnd: (details) {
-        final page = _attachedPage;
-        final direction = _pageDragDirection;
-        final velocity = details.primaryVelocity ?? 0;
-        if (page != null && direction != null) {
-          final first = _pageDragFrom + (direction < 0 ? -1 : 0);
-          final last = _pageDragFrom + (direction > 0 ? 1 : 0);
-          // Reaching the edge already completes the turn; inertia must not
-          // advance beyond the two pages held by this gesture.
-          if ((velocity < 0 && page >= last) ||
-              (velocity > 0 && page <= first)) {
-            details = DragEndDetails(primaryVelocity: 0);
-          }
-        }
-        _pageDrag?.end(details);
-        _pageDrag = null;
-      },
-      onHorizontalDragCancel: _cancelPageDrag,
+      onHorizontalDragStart: !followsFinger
+          ? null
+          : (details) {
+              if (_boundaryPending) return;
+              if (_turning) return;
+              final position = _attachedPosition;
+              if (position == null ||
+                  !position.haveDimensions ||
+                  position.viewportDimension <= 0) {
+                return;
+              }
+              _pageDragDirection = null;
+              _pageDragAnchorDx = details.globalPosition.dx;
+              _pageDragStartPixels = position.pixels;
+              _pageDrag = position.drag(details, () => _pageDrag = null);
+            },
+      onHorizontalDragUpdate: !followsFinger
+          ? null
+          : (details) {
+              final drag = _pageDrag;
+              final position = _attachedPosition;
+              if (drag == null || position == null) return;
+              final delta = details.primaryDelta ?? 0;
+              if (delta == 0) return;
+              if (_pageDragDirection == null) {
+                final direction = delta < 0 ? 1 : -1;
+                final start = _pageDragStartPixels / position.viewportDimension;
+                // An interrupted settle already lies between two pages. Reuse
+                // that pair even if the next swipe reverses before the midpoint.
+                final nearest = start.round();
+                _pageDragFrom = (start - nearest).abs() < .000001
+                    ? nearest
+                    : direction > 0
+                    ? start.floor()
+                    : start.ceil();
+                _pageDragDirection = direction;
+              }
+              final direction = _pageDragDirection!;
+              final target = _pageDragFrom + direction;
+              if (target < 0 || target >= _itemCount) {
+                drag.update(details);
+                return;
+              }
+              // 位移量取「起手点以来的手指位移」，页面从屏幕边沿滑进来：下一页的
+              // 左缘从右缘进入、上一页的右缘从左缘进入，跨屏时可 1:1 跟手。不要
+              // 把接缝钉在手指下方——那样按下的瞬间接缝就跳到触点位置，看起来像
+              // 下一页凭空从屏幕中间冒出来。位移只允许移动到相邻页，一次手势翻
+              // 不了一页以上。
+              final width = position.viewportDimension;
+              final advance =
+                  ((_pageDragAnchorDx - details.globalPosition.dx) * direction)
+                      .clamp(0.0, width);
+              final limit = target * width;
+              var pixels = direction > 0
+                  ? _pageDragStartPixels + advance
+                  : _pageDragStartPixels - advance;
+              pixels = direction > 0
+                  ? (pixels > limit ? limit : pixels)
+                  : (pixels < limit ? limit : pixels);
+              final offset = position.pixels - pixels;
+              drag.update(
+                DragUpdateDetails(
+                  sourceTimeStamp: details.sourceTimeStamp,
+                  delta: Offset(offset, 0),
+                  primaryDelta: offset,
+                  globalPosition: details.globalPosition,
+                  localPosition: details.localPosition,
+                ),
+              );
+            },
+      onHorizontalDragEnd: !followsFinger
+          ? null
+          : (details) {
+              final page = _attachedPage;
+              final direction = _pageDragDirection;
+              final velocity = details.primaryVelocity ?? 0;
+              if (page != null && direction != null) {
+                final first = _pageDragFrom + (direction < 0 ? -1 : 0);
+                final last = _pageDragFrom + (direction > 0 ? 1 : 0);
+                // Reaching the edge already completes the turn; inertia must not
+                // advance beyond the two pages held by this gesture.
+                if ((velocity < 0 && page >= last) ||
+                    (velocity > 0 && page <= first)) {
+                  details = DragEndDetails(primaryVelocity: 0);
+                }
+              }
+              _pageDrag?.end(details);
+              _pageDrag = null;
+              _drainQueuedTurns();
+            },
+      onHorizontalDragCancel: followsFinger ? _cancelPageDrag : null,
       child: child,
     );
   }
@@ -485,6 +910,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onHorizontalDragStart: (details) {
+        widget.onDragStart();
         _swipeStartDx = details.globalPosition.dx;
         _swipeLastDx = details.globalPosition.dx;
       },
@@ -504,30 +930,43 @@ class ReaderPagedViewState extends State<ReaderPagedView>
 
   /// 拖拽卷页：把页面内容包一层水平拖拽识别，与 [_wrapSwipe] 同理位于
   /// PageView 子节点之上。方向锁定后把手指位置写进 [_curlAnimation]，
-  /// 覆盖层跟手卷；松手超过阈值或甩出速度则翻完，否则卷回。
+  /// 覆盖层 1:1 跟手卷；松手时按最后一次移动方向决定：往回退了就卷
+  /// 回，否则翻完（Legado 的 isCancel，无距离阈值、无甩动速度判定）。
   Widget _wrapCurl(Widget child) {
-    if (widget.turnStyle != ReaderPageTurnStyle.curl) return child;
+    if (_effectiveTurnStyle != ReaderPageTurnStyle.curl) return child;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onHorizontalDragStart: (details) {
-        if (_turning || _boundaryPending) return;
+        if (_boundaryPending) return;
+        if (_turning) {
+          if (_curlTurn != null && !_curlDragging) {
+            _beginQueuedSwipe(details.globalPosition);
+          }
+          return;
+        }
         _curlDragStartDx = details.globalPosition.dx;
         _curlDragLastDx = details.globalPosition.dx;
         _curlDragLocked = false;
         _curlDragEdge = null;
+        _curlDragCancelled = false;
       },
       onHorizontalDragUpdate: (details) {
+        if (_queuedSwipeCapture) {
+          _updateQueuedSwipe(details.globalPosition);
+          return;
+        }
         if (_boundaryPending) return;
         // 动画中的点按卷页不接受拖拽转向。
         if (_curlTurn != null && !_curlDragging) return;
         final dx = details.globalPosition.dx;
+        final prevDx = _curlDragLastDx;
         _curlDragLastDx = dx;
         final delta = dx - _curlDragStartDx;
         if (!_curlDragLocked) {
           if (delta.abs() < 6) return;
           final direction = delta < 0 ? 1 : -1;
-          final current =
-              (_attachedPage ?? widget.pageIndex.toDouble()).round();
+          final current = (_attachedPage ?? widget.pageIndex.toDouble())
+              .round();
           final target = current + direction;
           _curlDragLocked = true;
           if (target < 0 || target >= _itemCount) {
@@ -549,10 +988,30 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         }
         if (_curlTurn == null) return;
         final width = MediaQuery.sizeOf(context).width;
-        _curlAnimation.value =
-            (delta.abs() / width).clamp(0.0, 1.0);
+        final progress = (delta.abs() / width).clamp(0.0, 1.0);
+        // Legado's isCancel, recomputed on every move from the finger's
+        // absolute x: forward turns retreat when dx grows, backward turns
+        // when dx shrinks. A retreat flips it on, a renewed advance flips
+        // it back off. Comparing dx (not |delta|) keeps the verdict right
+        // when the finger crosses back past the drag start. The 2px
+        // deadband absorbs touch jitter.
+        final direction = _curlTurn!.direction;
+        final retreated = direction > 0 ? dx > prevDx + 2 : dx < prevDx - 2;
+        final advanced = direction > 0 ? dx < prevDx - 2 : dx > prevDx + 2;
+        if (retreated) {
+          _curlDragCancelled = true;
+        } else if (advanced) {
+          _curlDragCancelled = false;
+        }
+        // Painted as-is: no easing between the finger and the fold.
+        _curlAnimation.value = progress;
       },
       onHorizontalDragEnd: (details) {
+        if (_queuedSwipeCapture) {
+          _finishQueuedSwipe(curl: true);
+          _drainQueuedTurns();
+          return;
+        }
         final edge = _curlDragEdge;
         _curlDragEdge = null;
         if (edge != null) {
@@ -563,18 +1022,25 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         final turn = _curlTurn;
         if (turn == null || !_curlDragging) return;
         _curlDragging = false;
-        final velocity = details.velocity.pixelsPerSecond.dx;
-        final fling = velocity * turn.direction < -400;
-        final progress = _curlCurved.value;
-        final complete = progress > 0.35 || fling;
+        // Legado (Simulation.onAnimStart): no distance threshold, no fling
+        // velocity — the release completes unless the last move retreated.
+        final complete = !_curlDragCancelled;
+        final progress = _curlAnimation.value;
         final remaining = complete ? 1 - progress : progress;
+        // Legado scales the Scroller duration by the remaining distance
+        // (animationSpeed * |dx| / viewWidth, animationSpeed = 300ms).
         final duration = Duration(
           milliseconds: (remaining * 300).round().clamp(60, 300),
         );
         unawaited(
-          _curlAnimation.animateTo(complete ? 1 : 0, duration: duration),
+          _curlAnimation.animateTo(
+            complete ? 1 : 0,
+            duration: duration,
+            curve: Curves.linear,
+          ),
         );
       },
+      onHorizontalDragCancel: _cancelQueuedSwipe,
       child: child,
     );
   }
@@ -582,44 +1048,121 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   @override
   Widget build(BuildContext context) {
     final turn = widget.chapterTurn;
-    Widget pager = _wrapPageDrag(_buildPager());
+    final pager = _buildAutoReadPreview(_wrapPageDrag(_buildPager()));
+    // Keep the pager mounted when overlays appear or disappear, preserving its page.
     // 章节内卷页覆盖层：IgnorePointer，不拦截跟手拖拽；覆盖层内的
     // AnimatedBuilder 只重建卷页子树，不重建整个 PageView。
-    if (_curlTurn != null) {
-      pager = Stack(
-        fit: StackFit.expand,
-        children: [
-          pager,
-          Positioned.fill(
-            child: IgnorePointer(child: _buildCurlOverlay()),
-          ),
-        ],
-      );
-    }
-    if (turn == null || !_animatesChapterTurn) {
-      return pager;
-    }
-    return Stack(
+    final content = Stack(
       fit: StackFit.expand,
       children: [
         pager,
-        Positioned.fill(
-          child: IgnorePointer(child: _buildChapterTurnOverlay(turn)),
+        if (_curlTurn != null)
+          Positioned.fill(child: IgnorePointer(child: _buildCurlOverlay())),
+        if (turn != null && _animatesChapterTurn)
+          Positioned.fill(
+            child: IgnorePointer(child: _buildChapterTurnOverlay(turn)),
+          ),
+      ],
+    );
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onQueuedSwipePointerDown,
+      onPointerMove: _onQueuedSwipePointerMove,
+      onPointerUp: _onQueuedSwipePointerUp,
+      onPointerCancel: _onQueuedSwipePointerCancel,
+      child: content,
+    );
+  }
+
+  Widget _buildAutoReadPreview(Widget current) {
+    final progress = widget.autoReadProgress;
+    final next = progress == null ? null : _buildAutoReadNextSurface();
+    return _AutoReadPreview(
+      progress: progress,
+      accentColor:
+          widget.autoReadAccentColor ?? Theme.of(context).colorScheme.primary,
+      current: RepaintBoundary(child: current),
+      next: next == null
+          ? const SizedBox.shrink()
+          : RepaintBoundary(child: next),
+      showNext: next != null,
+    );
+  }
+
+  Widget? _buildAutoReadNextSurface() {
+    final pages = widget.layout.pages;
+    final current = widget.pageIndex;
+    if (current >= 0 && current + 1 < pages.length) {
+      final nextIndex = current + 1;
+      return _buildAutoReadPageSurface(
+        _buildPageForeground(
+          pages[nextIndex],
+          widget.layout.spec,
+          bookmarked: widget.bookmarkedPages.contains(nextIndex),
         ),
+      );
+    }
+    if (!widget.hasNextChapter && widget.endPage != null) {
+      return _buildAutoReadPageSurface(widget.endPage!);
+    }
+    final nextPage = widget.autoReadNextPage;
+    final nextSpec = widget.autoReadNextSpec;
+    if (nextPage != null && nextSpec != null) {
+      return _buildAutoReadPageSurface(
+        _buildPageForeground(nextPage, nextSpec, bookmarked: false),
+      );
+    }
+    return null;
+  }
+
+  Widget _buildAutoReadBackground() {
+    final backgroundBuilder = widget.autoReadBackgroundBuilder;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(child: ColoredBox(color: widget.backgroundColor)),
+        if (backgroundBuilder != null)
+          Positioned.fill(
+            child: IgnorePointer(child: backgroundBuilder(context)),
+          ),
       ],
     );
   }
+
+  Widget _buildAutoReadPageSurface(Widget content) => Stack(
+    fit: StackFit.expand,
+    children: [
+      Positioned.fill(child: _buildAutoReadBackground()),
+      Positioned.fill(child: content),
+    ],
+  );
+
+  Widget _buildPageForeground(
+    ReaderTextPage page,
+    ReaderLayoutSpec spec, {
+    required bool bookmarked,
+    Color? bookmarkColor,
+  }) => _withBookmark(
+    ReaderPageContent(
+      page: page,
+      spec: spec,
+      imageProviderFactory: widget.imageProviderFactory,
+    ),
+    bookmarked: bookmarked,
+    color: bookmarkColor,
+    textInset: spec.horizontalPadding,
+  );
 
   /// 章节内卷页的覆盖层：去页卷到目标页上。
   Widget _buildCurlOverlay() {
     final turn = _curlTurn;
     if (turn == null) return const SizedBox.shrink();
     return AnimatedBuilder(
-      animation: _curlCurved,
+      animation: _curlAnimation,
       builder: (context, _) => ReaderPageCurl(
         outgoing: _pageWidget(turn.fromIndex),
         incoming: _pageWidget(turn.toIndex),
-        progress: _curlCurved.value,
+        progress: _curlAnimation.value,
         forward: turn.direction >= 0,
         backgroundColor: widget.backgroundColor,
       ),
@@ -633,10 +1176,36 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (index >= pages.length) {
       return widget.endPage ?? const SizedBox.shrink();
     }
-    return ReaderPageContent(
-      page: pages[index],
-      spec: widget.layout.spec,
-      imageProviderFactory: widget.imageProviderFactory,
+    return _withBookmark(
+      ReaderPageContent(
+        page: pages[index],
+        spec: widget.layout.spec,
+        imageProviderFactory: widget.imageProviderFactory,
+      ),
+      bookmarked: widget.bookmarkedPages.contains(index),
+    );
+  }
+
+  Widget _withBookmark(
+    Widget child, {
+    required bool bookmarked,
+    Color? color,
+    double? textInset,
+  }) {
+    if (!bookmarked) return child;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        ReaderBookmarkRibbon(
+          key: const ValueKey('reader-bookmark-saved-ribbon'),
+          textInset: textInset ?? widget.layout.spec.horizontalPadding,
+          color:
+              color ??
+              widget.bookmarkColor ??
+              Theme.of(context).colorScheme.primary,
+        ),
+      ],
     );
   }
 
@@ -648,13 +1217,24 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       child: PageView.builder(
         key: ObjectKey(_controller),
         controller: _controller,
+        // Prepare the adjacent text pages before a horizontal turn exposes
+        // them. Keep the cache bounded to one viewport on either side.
+        allowImplicitScrolling:
+            _effectiveTurnStyle == ReaderPageTurnStyle.slide ||
+            _effectiveTurnStyle == ReaderPageTurnStyle.cover,
+        pageSnapping: !_followsFinger,
         physics:
             (_boundaryPending ||
                 widget.instantSwipe ||
+                _effectiveTurnStyle == ReaderPageTurnStyle.none ||
                 _followsFinger ||
-                widget.turnStyle == ReaderPageTurnStyle.curl)
-            ? const NeverScrollableScrollPhysics(
-                parent: ClampingScrollPhysics(),
+                _effectiveTurnStyle == ReaderPageTurnStyle.curl)
+            ? NeverScrollableScrollPhysics(
+                parent: _followsFinger
+                    ? const _ReaderPageScrollPhysics(
+                        parent: ClampingScrollPhysics(),
+                      )
+                    : const ClampingScrollPhysics(),
               )
             : const ClampingScrollPhysics(
                 parent: AlwaysScrollableScrollPhysics(),
@@ -690,7 +1270,11 @@ class ReaderPagedViewState extends State<ReaderPagedView>
             rangeUnderlines: widget.rangeUnderlines,
             narrationRange: widget.narrationRange,
           );
-          if (widget.turnStyle == ReaderPageTurnStyle.cover) {
+          content = _withBookmark(
+            content,
+            bookmarked: widget.bookmarkedPages.contains(page),
+          );
+          if (_effectiveTurnStyle == ReaderPageTurnStyle.cover) {
             // 覆盖: the outgoing page stays pinned while the incoming one
             // slides over it. PageView already slides the incoming page in
             // from the right, so only the page *behind* the fractional
@@ -711,7 +1295,12 @@ class ReaderPagedViewState extends State<ReaderPagedView>
                   child: child,
                 );
               },
-              child: ColoredBox(color: widget.backgroundColor, child: content),
+              child: RepaintBoundary(
+                child: ColoredBox(
+                  color: widget.backgroundColor,
+                  child: content,
+                ),
+              ),
             );
           }
           return _wrapCurl(_wrapSwipe(content));
@@ -730,18 +1319,29 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     final layout = widget.layout;
     final pages = layout.pages;
     if (pages.isEmpty) return const SizedBox.shrink();
-    final incoming = pages[widget.pageIndex.clamp(0, pages.length - 1)];
+    final incomingIndex = widget.pageIndex.clamp(0, pages.length - 1);
+    final incoming = pages[incomingIndex];
+    final outgoingPage = _buildTurnPage(
+      turn.page,
+      turn.spec,
+      bookmarked: turn.bookmarked,
+      bookmarkColor: turn.bookmarkColor,
+    );
+    final incomingPage = _buildTurnPage(
+      incoming,
+      layout.spec,
+      bookmarked: widget.bookmarkedPages.contains(incomingIndex),
+    );
     final forward = turn.direction >= 0;
-    // 卷页：章节边界也卷过去，与章节内翻页一致。
-    if (widget.turnStyle == ReaderPageTurnStyle.curl) {
+    // 卷页：章节边界也卷过去，与章节内翻页一致（线性，与 Legado
+    // 的 Scroller 一样；缓动只用于覆盖/平移两种翻页方式）。
+    if (_effectiveTurnStyle == ReaderPageTurnStyle.curl) {
       return AnimatedBuilder(
         animation: _chapterTurnAnimation,
         builder: (context, _) => ReaderPageCurl(
-          outgoing: _buildTurnPage(turn.page, turn.spec),
-          incoming: _buildTurnPage(incoming, layout.spec),
-          progress: Curves.easeOutCubic.transform(
-            _chapterTurnAnimation.value,
-          ),
+          outgoing: outgoingPage,
+          incoming: incomingPage,
+          progress: _chapterTurnAnimation.value,
           forward: forward,
           backgroundColor: widget.backgroundColor,
         ),
@@ -749,13 +1349,12 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     }
     // 覆盖 keeps the outgoing page pinned and slides the new one over it;
     // the slide style moves both.
-    final cover = widget.turnStyle == ReaderPageTurnStyle.cover;
+    final cover = _effectiveTurnStyle == ReaderPageTurnStyle.cover;
     return AnimatedBuilder(
       animation: _chapterTurnAnimation,
       builder: (context, _) {
         final t = Curves.easeOutCubic.transform(_chapterTurnAnimation.value);
-        final width =
-            (_attachedPosition?.hasContentDimensions ?? false)
+        final width = (_attachedPosition?.hasContentDimensions ?? false)
             ? _viewportWidth
             : MediaQuery.sizeOf(context).width;
         final outgoingShift = cover ? 0.0 : (forward ? -width * t : width * t);
@@ -766,11 +1365,11 @@ class ReaderPagedViewState extends State<ReaderPagedView>
             ColoredBox(color: widget.backgroundColor),
             Transform.translate(
               offset: Offset(outgoingShift, 0),
-              child: _buildTurnPage(turn.page, turn.spec),
+              child: outgoingPage,
             ),
             Transform.translate(
               offset: Offset(incomingShift, 0),
-              child: _buildTurnPage(incoming, layout.spec),
+              child: incomingPage,
             ),
           ],
         );
@@ -778,15 +1377,107 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     );
   }
 
-  Widget _buildTurnPage(ReaderTextPage page, ReaderLayoutSpec spec) =>
-      ColoredBox(
-        color: widget.backgroundColor,
-        child: ReaderPageContent(
-          page: page,
-          spec: spec,
-          imageProviderFactory: widget.imageProviderFactory,
-        ),
-      );
+  Widget _buildTurnPage(
+    ReaderTextPage page,
+    ReaderLayoutSpec spec, {
+    required bool bookmarked,
+    Color? bookmarkColor,
+  }) => ColoredBox(
+    color: widget.backgroundColor,
+    child: _buildPageForeground(
+      page,
+      spec,
+      bookmarked: bookmarked,
+      bookmarkColor: bookmarkColor,
+    ),
+  );
+}
+
+class _AutoReadPreview extends StatelessWidget {
+  final ValueListenable<double>? progress;
+  final Color accentColor;
+  final Widget current;
+  final Widget next;
+  final bool showNext;
+
+  const _AutoReadPreview({
+    required this.progress,
+    required this.accentColor,
+    required this.current,
+    required this.next,
+    required this.showNext,
+  });
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: progress ?? const AlwaysStoppedAnimation<double>(0),
+    child: current,
+    builder: (context, current) => LayoutBuilder(
+      builder: (context, constraints) {
+        final height = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : 0.0;
+        final active = progress != null && showNext;
+        final progressValue = progress?.value ?? 0;
+        final pixels = progressValue.isFinite
+            ? progressValue.clamp(0.0, height).toDouble()
+            : 0.0;
+        final devicePixelRatio = MediaQuery.of(context).devicePixelRatio;
+        final lineHeight = 1 / devicePixelRatio;
+        final maxLineTop = height > lineHeight ? height - lineHeight : 0.0;
+        final lineTop =
+            (((pixels - lineHeight) * devicePixelRatio).roundToDouble() /
+                    devicePixelRatio)
+                .clamp(0.0, maxLineTop)
+                .toDouble();
+        return Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.hardEdge,
+          children: [
+            Positioned.fill(child: current!),
+            if (active)
+              Positioned.fill(
+                child: ClipRect(
+                  key: const ValueKey('reader-auto-read-cover'),
+                  clipBehavior: Clip.hardEdge,
+                  clipper: _AutoReadTopClipper(pixels),
+                  child: IgnorePointer(child: next),
+                ),
+              ),
+            if (active && pixels > 0 && height > 0)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: lineTop,
+                height: lineHeight,
+                child: ColoredBox(
+                  key: const ValueKey('reader-auto-read-cover-accent'),
+                  color: accentColor,
+                ),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class _AutoReadTopClipper extends CustomClipper<Rect> {
+  final double revealHeight;
+
+  const _AutoReadTopClipper(this.revealHeight);
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(
+    0,
+    0,
+    size.width,
+    revealHeight.clamp(0.0, size.height).toDouble(),
+  );
+
+  @override
+  bool shouldReclip(_AutoReadTopClipper oldClipper) =>
+      revealHeight != oldClipper.revealHeight;
 }
 
 class ReaderPageContent extends StatelessWidget {
@@ -818,19 +1509,38 @@ class ReaderPageContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final columnStride = spec.width + spec.columnGap;
     final content = SizedBox(
-      width: spec.width,
+      width: spec.pageWidth,
       height: page.height,
       child: Stack(
         children: [
+          if (spec.columns > 1)
+            Positioned(
+              top: 0,
+              bottom: 0,
+              left: spec.width + spec.columnGap / 2,
+              width: 1,
+              child: IgnorePointer(
+                child: ColoredBox(
+                  key: const ValueKey('reader-column-divider'),
+                  color: (spec.bodyStyle.color ?? Colors.black).withValues(
+                    alpha: 0.08,
+                  ),
+                ),
+              ),
+            ),
           for (final fragment in page.fragments)
             Positioned(
               top: fragment.top,
-              left: 0,
-              right: 0,
+              left: fragment.column * columnStride,
+              width: fragment.block.isTable ? spec.pageWidth : spec.width,
               height: fragment.height,
               child: Builder(
                 builder: (context) {
+                  final keySuffix = fragment.column == 0
+                      ? ''
+                      : '-c${fragment.column}';
                   // Marks ride inside the block's own coordinate space (the
                   // OverflowBox child under the -sourceTop shift), so wash and
                   // underlines translate with the fragment and clip at its
@@ -839,15 +1549,17 @@ class ReaderPageContent extends StatelessWidget {
                   final text = ReaderBlockText(
                     block: fragment.block,
                     spec: spec,
+                    selection: selection,
+                    highlightColor: selectionScope?.washColor,
                   );
                   final marked =
                       selectionScope != null &&
                           !fragment.block.isTitle &&
-                          !fragment.block.isImage &&
+                          fragment.block.isProse &&
                           fragment.block.lines.isNotEmpty
                       ? ReaderBlockMarkLayer(
                           key: ValueKey(
-                            'reader-block-marks-${fragment.block.index}',
+                            'reader-block-marks-${fragment.block.index}$keySuffix',
                           ),
                           block: fragment.block,
                           spec: spec,
@@ -871,11 +1583,14 @@ class ReaderPageContent extends StatelessWidget {
                       ),
                     ),
                   );
-                  return fragment.block.isImage
+                  if (fragment.block.isCode) return body;
+                  return fragment.block.isImage || fragment.block.isTable
                       ? ReaderBlockContent(
                           block: fragment.block,
                           spec: spec,
                           imageProviderFactory: imageProviderFactory,
+                          selection: selection,
+                          selectionScope: selectionScope,
                         )
                       : Semantics(
                           label: fragment.text,
@@ -884,7 +1599,7 @@ class ReaderPageContent extends StatelessWidget {
                             // Same key the scroll list uses, so both page modes
                             // expose one stable paragraph target.
                             key: ValueKey(
-                              'reader-paragraph-press-${fragment.block.index - 1}',
+                              'reader-paragraph-press-${fragment.block.index - 1}$keySuffix',
                             ),
                             behavior: HitTestBehavior.translucent,
                             onLongPressStart: onParagraphLongPress == null
@@ -901,10 +1616,9 @@ class ReaderPageContent extends StatelessWidget {
                                   ),
                             onLongPressEnd: onParagraphLongPressEnd == null
                                 ? null
-                                : (details) =>
-                                      onParagraphLongPressEnd!(
-                                        details.globalPosition,
-                                      ),
+                                : (details) => onParagraphLongPressEnd!(
+                                    details.globalPosition,
+                                  ),
                             child: body,
                           ),
                         );

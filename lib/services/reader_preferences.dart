@@ -1,13 +1,26 @@
+import 'dart:ui' show Size;
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'reader_auto_read_speed.dart';
 import 'reader_tap_zones.dart';
 
-enum ReaderThemePreset { light, eyeCare, parchment, dark, eink }
+part 'reader_preferences_codec.dart';
+
+enum ReaderThemePreset { light, eyeCare, parchment, dark, eink, mistBlue }
+
+enum ReaderImageOverlayMode { followText, black, white }
 
 enum ReaderTitleAlignment { start, center }
 
 enum ReaderPageMode { paged, scroll }
+
+enum ReaderAutoReadPageMode { cover, scroll }
+
+enum ReaderScrollChapterMode { replace, joined }
+
+enum ReaderDialogueHighlightStyle { automatic, background, underline }
 
 /// Compact mode keeps one footer; detailed mode also shows book/chapter data.
 /// Note: 兼容旧开关的迁移见 .agents/notes/implemented/feature/2026-10-15-reader-info-modes.md
@@ -19,37 +32,137 @@ enum ReaderInfoMode { hidden, compact, detailed }
 /// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
 enum ReaderPageTurnStyle { cover, slide, curl, none }
 
+/// Column layout for paged reading:
+/// [auto] switches to a two-column spread on tablet/desktop landscape
+/// viewports; [single] forces one column; [dual] uses two columns whenever
+/// the viewport is wide enough to fit two readable columns.
+enum ReaderColumnMode {
+  auto,
+  single,
+  dual;
+
+  int resolveColumns(Size viewport) => switch (this) {
+    ReaderColumnMode.single => 1,
+    ReaderColumnMode.dual => viewport.width >= 420 ? 2 : 1,
+    ReaderColumnMode.auto =>
+      viewport.width >= 840 && viewport.width > viewport.height ? 2 : 1,
+  };
+}
+
 @immutable
 class ReaderPreferences {
   static Future<void>? _writes;
+
+  /// 正文字号档位表，照抄官方主阅读器（7.0.9.32 `rm4.e` 的 `k` 数组）：
+  /// 13 起，13~29 多为 1dp 一档，之后 32/36/40/44 每档跳 4。
+  ///
+  /// 官方不做连续字号：滑条拖的是这份表的**下标**（`TextSectionSeekBar`
+  /// 的 `setIntText` + `getTextValue`），A+/A− 也按下标走一格。
+  static const List<double> fontSizes = <double>[
+    13,
+    15,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    32,
+    36,
+    40,
+    44,
+  ];
+
+  /// 官方 `rm4.c` 读 `reader_font_dp_size` 的缺省档（该字段 `m = 24`）。
+  static const double defaultFontSize = 24;
+
+  static double get minFontSize => fontSizes.first;
+
+  static double get maxFontSize => fontSizes.last;
+
+  /// 官方 `rm4/c.z()`：不在档位表里的字号对齐到**最近的 ≥ 档**，超过最大档
+  /// 一律落回 44；非有限值退回默认档。
+  static double snapFontSize(double value) {
+    if (!value.isFinite) return defaultFontSize;
+    for (final size in fontSizes) {
+      if (size >= value) return size;
+    }
+    return maxFontSize;
+  }
+
+  /// 档位表下标；滑条在「档」上滑动，存盘仍是字号本身。
+  static int fontSizeIndex(double value) =>
+      fontSizes.indexOf(snapFontSize(value));
+
+  static double fontSizeAt(int index) =>
+      fontSizes[index.clamp(0, fontSizes.length - 1)];
+
+  /// 标题字号范围比正文高一档，保证大字号下章名不会比正文还小。
+  static const double minTitleSize = 16;
+  static const double maxTitleSize = 48;
+  static const double minNegativeBrightness = 0;
+  static const double maxNegativeBrightness = 0.75;
+
   static const _fontSizeKey = 'reader_font_size';
   static const _fontWeightKey = 'reader_font_weight';
   static const _lineHeightKey = 'reader_line_height';
   static const _paragraphSpacingKey = 'reader_paragraph_spacing';
   static const _horizontalPaddingKey = 'reader_horizontal_padding';
   static const _themePresetKey = 'reader_theme_preset';
+  static const _customBackgroundKey = 'reader_custom_background';
+  static const _customImagePathKey = 'reader_custom_image_path';
+  static const _useCustomImageKey = 'reader_use_custom_image';
+  static const _customImageOverlayModeKey = 'reader_custom_image_overlay_mode';
+  static const _customImageOverlayOpacityKey =
+      'reader_custom_image_overlay_opacity';
+  static const _customImageLightTextKey = 'reader_custom_image_light_text';
   static const _letterSpacingKey = 'reader_letter_spacing';
   static const _verticalPaddingKey = 'reader_vertical_padding';
   static const _titleSizeKey = 'reader_title_size';
   static const _titleAlignmentKey = 'reader_title_alignment';
   static const _showReadingInfoKey = 'reader_show_reading_info';
   static const _readingInfoModeKey = 'reader_info_mode';
+  static const _showSystemStatusBarKey = 'reader_show_system_status_bar';
+  static const _showSystemNavigationBarKey =
+      'reader_show_system_navigation_bar';
   static const _followSystemBrightnessKey = 'reader_follow_system_brightness';
   static const _brightnessKey = 'reader_brightness';
+  static const _negativeBrightnessKey = 'reader_negative_brightness';
   static const _fontPathKey = 'reader_font_path';
   static const _fontNameKey = 'reader_font_name';
+  static const _builtinSerifFontKey = 'reader_builtin_serif_font';
+  static const _firstLineIndentKey = 'reader_first_line_indent';
+  static const _justifyTextKey = 'reader_justify_text';
   static const _pageModeKey = 'reader_page_mode';
   static const _pageTurnStyleKey = 'reader_page_turn_style';
+  static const _columnModeKey = 'reader_column_mode';
   static const _volumeKeyTurnKey = 'reader_volume_key_turn';
   static const _keepScreenOnKey = 'reader_keep_screen_on';
   static const _autoTurnSecondsKey = 'reader_auto_turn_seconds';
+  static const _autoReadPageModeKey = 'reader_auto_read_page_mode';
   static const _listeningFollowKey = 'reader_listening_follow';
   static const _narrationHighlightKey = 'reader_narration_highlight';
+  static const _narrationHighlightColorKey = 'reader_narration_highlight_color';
+  static const _narrationHighlightStyleKey = 'reader_narration_highlight_style';
+  static const _dialogueHighlightKey = 'reader_dialogue_highlight';
+  static const _dialogueHighlightStyleKey = 'reader_dialogue_highlight_style';
   static const _continuousReadingKey = 'reader_continuous_reading';
+  static const _scrollChapterModeKey = 'reader_scroll_chapter_mode';
   static const _einkRefreshIntervalKey = 'reader_eink_refresh_interval';
   static const _instantSwipeTurnKey = 'reader_instant_swipe_turn';
   static const _tapLeftTurnsNextKey = 'reader_tap_left_turns_next';
   static const _tapZonesKey = 'reader_tap_zones';
+  static const _showParagraphBubblesKey = 'reader_show_paragraph_bubbles';
+  static const _showVideoButtonKey = 'reader_show_video_button';
+  static const _videoChapterSyncKey = 'reader_video_chapter_sync';
+  static const _desktopSidebarOpenKey = 'reader_desktop_sidebar_open';
 
   final double fontSize;
   final int fontWeight;
@@ -57,21 +170,35 @@ class ReaderPreferences {
   final double paragraphSpacing;
   final double horizontalPadding;
   final ReaderThemePreset themePreset;
+  final int? customBackgroundColor;
+  final String customImagePath;
+  final bool useCustomImage;
+  final ReaderImageOverlayMode customImageOverlayMode;
+  final double customImageOverlayOpacity;
+  final bool customImageLightText;
   final double letterSpacing;
   final double verticalPadding;
   final double titleSize;
   final ReaderTitleAlignment titleAlignment;
   final ReaderInfoMode readingInfoMode;
+  final bool showSystemStatusBar;
+  final bool showSystemNavigationBar;
   bool get showReadingInfo => readingInfoMode != ReaderInfoMode.hidden;
   final bool followSystemBrightness;
   final double brightness;
+  final double negativeBrightness;
   final String fontPath;
   final String fontName;
+  final bool builtinSerifFont;
+  final bool firstLineIndent;
+  final bool justifyText;
   final ReaderPageMode pageMode;
   final ReaderPageTurnStyle pageTurnStyle;
+  final ReaderColumnMode columnMode;
   final bool volumeKeyTurn;
   final bool keepScreenOn;
   final int autoTurnSeconds;
+  final ReaderAutoReadPageMode autoReadPageMode;
 
   /// While the audio page narrates this chapter, the reader follows the
   /// playback (听书跟随翻页).
@@ -82,9 +209,60 @@ class ReaderPreferences {
   /// [listeningFollow]: the highlight can show without auto page turns.
   final bool narrationHighlight;
 
+  /// 朗读句高亮的自定义底色（ARGB，半透明）。null = 跟随当前阅读背景自动
+  /// 派生（背景同色系深一档），见 [ReaderThemePreset.narrationHighlightColor]。
+  ///
+  /// 设置入口：设置 → 听书 → 高亮颜色。
+  final int? narrationHighlightColor;
+
+  /// 可选的高亮色（ARGB，半透明）：暖黄/橙/绿/蓝/紫。
+  static const narrationHighlightPresets = <int>[
+    0x47FFC107,
+    0x47FA6725,
+    0x4716A34A,
+    0x472F6FED,
+    0x477C3AED,
+  ];
+
+  /// 朗读句高亮的呈现方式：[narrationHighlightStyleWash] = 背景色块，
+  /// [narrationHighlightStyleUnderline] = 文字下划线。
+  /// null = 自动：**墨水屏用下划线**（色块会整屏拖影），其余背景色块。
+  ///
+  /// 设置入口：设置 → 听书 → 高亮样式。
+  final int? narrationHighlightStyle;
+
+  /// 高亮样式 = 背景色块。
+  static const int narrationHighlightStyleWash = 1;
+
+  /// 高亮样式 = 文字下划线。
+  static const int narrationHighlightStyleUnderline = 2;
+
+  /// 该偏好最终用哪种样式：显式选了样式就用它，否则墨水屏下划线、其余背景。
+  bool narrationUnderlineFor(ReaderThemePreset preset) =>
+      switch (narrationHighlightStyle) {
+        narrationHighlightStyleUnderline => true,
+        narrationHighlightStyleWash => false,
+        _ => preset == ReaderThemePreset.eink,
+      };
+
+  /// Marks quoted dialogue in the reading text, independently of playback.
+  final bool dialogueHighlight;
+  final ReaderDialogueHighlightStyle dialogueHighlightStyle;
+
+  bool dialogueUnderlineFor(ReaderThemePreset preset) =>
+      switch (dialogueHighlightStyle) {
+        ReaderDialogueHighlightStyle.automatic =>
+          preset == ReaderThemePreset.eink,
+        ReaderDialogueHighlightStyle.background => false,
+        ReaderDialogueHighlightStyle.underline => true,
+      };
+
   /// 滚动模式连续阅读：到底继续下拉进入下一章。默认开启。
   /// 普通分页始终直接跨章，不受这个滚动手势开关影响。
   final bool continuousReading;
+
+  /// 滚动模式默认预加载相邻章节并以分割线拼接；也可选择直接切章。
+  final ReaderScrollChapterMode scrollChapterMode;
 
   /// 墨水屏整屏刷新间隔（页）：翻够这么多页调用一次厂商 EPD 全刷压残影。
   /// 0 表示关闭。默认 10 页，只在设备提供海信 EPD 接口时才会真正触发。
@@ -101,35 +279,65 @@ class ReaderPreferences {
   /// 点击区域九宫格：9 个动作，行优先（上行 0-2，中行 3-5，下行 6-8）。
   final List<ReaderTapZoneAction> tapZones;
 
+  /// 段评气泡：段落末尾的评论数气泡，点按打开段评。默认开启。
+  /// 关闭只关气泡渲染，段评本身仍从段落菜单和章节末尾打开。
+  final bool showParagraphBubbles;
+  final bool showVideoButton;
+  final bool videoChapterSync;
+  final bool desktopSidebarOpen;
+
   const ReaderPreferences({
-    this.fontSize = 18,
+    this.fontSize = defaultFontSize,
     this.fontWeight = 400,
     this.lineHeight = 1.8,
     this.paragraphSpacing = 12,
     this.horizontalPadding = 20,
     this.themePreset = ReaderThemePreset.light,
+    this.customBackgroundColor,
+    this.customImagePath = '',
+    this.useCustomImage = false,
+    this.customImageOverlayMode = ReaderImageOverlayMode.followText,
+    this.customImageOverlayOpacity = 0.28,
+    this.customImageLightText = false,
     this.letterSpacing = 0,
     this.verticalPadding = 16,
-    this.titleSize = 20,
+    this.titleSize = 26,
     this.titleAlignment = ReaderTitleAlignment.start,
     bool? showReadingInfo,
     ReaderInfoMode readingInfoMode = ReaderInfoMode.compact,
+    this.showSystemStatusBar = true,
+    this.showSystemNavigationBar = false,
     this.followSystemBrightness = true,
     this.brightness = 0.5,
+    this.negativeBrightness = 0,
     this.fontPath = '',
     this.fontName = '',
+    this.builtinSerifFont = false,
+    this.firstLineIndent = true,
+    this.justifyText = true,
     this.pageMode = ReaderPageMode.paged,
     this.pageTurnStyle = ReaderPageTurnStyle.slide,
+    this.columnMode = ReaderColumnMode.auto,
     this.volumeKeyTurn = false,
     this.keepScreenOn = false,
     this.autoTurnSeconds = 10,
+    this.autoReadPageMode = ReaderAutoReadPageMode.cover,
     this.listeningFollow = true,
     this.narrationHighlight = true,
+    this.narrationHighlightColor,
+    this.narrationHighlightStyle,
+    this.dialogueHighlight = false,
+    this.dialogueHighlightStyle = ReaderDialogueHighlightStyle.automatic,
     this.continuousReading = true,
+    this.scrollChapterMode = ReaderScrollChapterMode.joined,
     this.einkRefreshInterval = 10,
     this.instantSwipeTurn = false,
     this.tapLeftTurnsNext = false,
     this.tapZones = defaultReaderTapZones,
+    this.showParagraphBubbles = true,
+    this.showVideoButton = true,
+    this.videoChapterSync = true,
+    this.desktopSidebarOpen = true,
   }) : readingInfoMode = showReadingInfo == false
            ? ReaderInfoMode.hidden
            : readingInfoMode;
@@ -141,28 +349,60 @@ class ReaderPreferences {
     double? paragraphSpacing,
     double? horizontalPadding,
     ReaderThemePreset? themePreset,
+    int? customBackgroundColor,
+    bool clearCustomBackground = false,
+    String? customImagePath,
+    bool clearCustomImagePath = false,
+    bool? useCustomImage,
+    ReaderImageOverlayMode? customImageOverlayMode,
+    double? customImageOverlayOpacity,
+    bool? customImageLightText,
     double? letterSpacing,
     double? verticalPadding,
     double? titleSize,
     ReaderTitleAlignment? titleAlignment,
     bool? showReadingInfo,
     ReaderInfoMode? readingInfoMode,
+    bool? showSystemStatusBar,
+    bool? showSystemNavigationBar,
     bool? followSystemBrightness,
     double? brightness,
+    double? negativeBrightness,
     String? fontPath,
     String? fontName,
+    bool? builtinSerifFont,
+    bool? firstLineIndent,
+    bool? justifyText,
     ReaderPageMode? pageMode,
     ReaderPageTurnStyle? pageTurnStyle,
+    ReaderColumnMode? columnMode,
     bool? volumeKeyTurn,
     bool? keepScreenOn,
     int? autoTurnSeconds,
+    ReaderAutoReadPageMode? autoReadPageMode,
     bool? listeningFollow,
     bool? narrationHighlight,
+    int? narrationHighlightColor,
+
+    /// true = 恢复「自动跟随背景派生」；此时 [narrationHighlightColor] 不生效。
+    /// （copyWith 的 null 约定是「不改」，清除必须显式说明。）
+    bool autoNarrationHighlightColor = false,
+    int? narrationHighlightStyle,
+
+    /// true = 恢复「自动」（墨水屏下划线，其余背景色块）。
+    bool autoNarrationHighlightStyle = false,
+    bool? dialogueHighlight,
+    ReaderDialogueHighlightStyle? dialogueHighlightStyle,
     bool? continuousReading,
+    ReaderScrollChapterMode? scrollChapterMode,
     int? einkRefreshInterval,
     bool? instantSwipeTurn,
     bool? tapLeftTurnsNext,
     List<ReaderTapZoneAction>? tapZones,
+    bool? showParagraphBubbles,
+    bool? showVideoButton,
+    bool? videoChapterSync,
+    bool? desktopSidebarOpen,
   }) {
     return ReaderPreferences(
       fontSize: fontSize ?? this.fontSize,
@@ -171,6 +411,18 @@ class ReaderPreferences {
       paragraphSpacing: paragraphSpacing ?? this.paragraphSpacing,
       horizontalPadding: horizontalPadding ?? this.horizontalPadding,
       themePreset: themePreset ?? this.themePreset,
+      customBackgroundColor: clearCustomBackground
+          ? null
+          : customBackgroundColor ?? this.customBackgroundColor,
+      customImagePath: clearCustomImagePath
+          ? ''
+          : customImagePath ?? this.customImagePath,
+      useCustomImage: useCustomImage ?? this.useCustomImage,
+      customImageOverlayMode:
+          customImageOverlayMode ?? this.customImageOverlayMode,
+      customImageOverlayOpacity:
+          customImageOverlayOpacity ?? this.customImageOverlayOpacity,
+      customImageLightText: customImageLightText ?? this.customImageLightText,
       letterSpacing: letterSpacing ?? this.letterSpacing,
       verticalPadding: verticalPadding ?? this.verticalPadding,
       titleSize: titleSize ?? this.titleSize,
@@ -182,24 +434,46 @@ class ReaderPreferences {
               : showReadingInfo == true && !this.showReadingInfo
               ? ReaderInfoMode.compact
               : this.readingInfoMode),
+      showSystemStatusBar: showSystemStatusBar ?? this.showSystemStatusBar,
+      showSystemNavigationBar:
+          showSystemNavigationBar ?? this.showSystemNavigationBar,
       followSystemBrightness:
           followSystemBrightness ?? this.followSystemBrightness,
       brightness: brightness ?? this.brightness,
+      negativeBrightness: negativeBrightness ?? this.negativeBrightness,
       fontPath: fontPath ?? this.fontPath,
       fontName: fontName ?? this.fontName,
+      builtinSerifFont: builtinSerifFont ?? this.builtinSerifFont,
+      firstLineIndent: firstLineIndent ?? this.firstLineIndent,
+      justifyText: justifyText ?? this.justifyText,
       pageMode: pageMode ?? this.pageMode,
       pageTurnStyle: pageTurnStyle ?? this.pageTurnStyle,
+      columnMode: columnMode ?? this.columnMode,
       volumeKeyTurn: volumeKeyTurn ?? this.volumeKeyTurn,
       keepScreenOn: keepScreenOn ?? this.keepScreenOn,
       autoTurnSeconds: autoTurnSeconds ?? this.autoTurnSeconds,
+      autoReadPageMode: autoReadPageMode ?? this.autoReadPageMode,
       listeningFollow: listeningFollow ?? this.listeningFollow,
       narrationHighlight: narrationHighlight ?? this.narrationHighlight,
+      narrationHighlightColor: autoNarrationHighlightColor
+          ? null
+          : narrationHighlightColor ?? this.narrationHighlightColor,
+      narrationHighlightStyle: autoNarrationHighlightStyle
+          ? null
+          : narrationHighlightStyle ?? this.narrationHighlightStyle,
+      dialogueHighlight: dialogueHighlight ?? this.dialogueHighlight,
+      dialogueHighlightStyle:
+          dialogueHighlightStyle ?? this.dialogueHighlightStyle,
       continuousReading: continuousReading ?? this.continuousReading,
-      einkRefreshInterval:
-          einkRefreshInterval ?? this.einkRefreshInterval,
+      scrollChapterMode: scrollChapterMode ?? this.scrollChapterMode,
+      einkRefreshInterval: einkRefreshInterval ?? this.einkRefreshInterval,
       instantSwipeTurn: instantSwipeTurn ?? this.instantSwipeTurn,
       tapLeftTurnsNext: tapLeftTurnsNext ?? this.tapLeftTurnsNext,
       tapZones: tapZones ?? this.tapZones,
+      showParagraphBubbles: showParagraphBubbles ?? this.showParagraphBubbles,
+      showVideoButton: showVideoButton ?? this.showVideoButton,
+      videoChapterSync: videoChapterSync ?? this.videoChapterSync,
+      desktopSidebarOpen: desktopSidebarOpen ?? this.desktopSidebarOpen,
     ).normalized();
   }
 
@@ -207,7 +481,7 @@ class ReaderPreferences {
     final normalizedWeight = ((fontWeight.clamp(300, 700) / 100).round() * 100)
         .clamp(300, 700);
     return ReaderPreferences(
-      fontSize: fontSize.isFinite ? fontSize.clamp(14, 32) : 18,
+      fontSize: snapFontSize(fontSize),
       fontWeight: normalizedWeight,
       lineHeight: lineHeight.isFinite ? lineHeight.clamp(1.2, 2.4) : 1.8,
       paragraphSpacing: paragraphSpacing.isFinite
@@ -217,31 +491,63 @@ class ReaderPreferences {
           ? horizontalPadding.clamp(8, 48)
           : 20,
       themePreset: themePreset,
+      customBackgroundColor: customBackgroundColor == null
+          ? null
+          : 0xFF000000 | (customBackgroundColor! & 0x00FFFFFF),
+      customImagePath: customImagePath,
+      useCustomImage: useCustomImage && customImagePath.isNotEmpty,
+      customImageOverlayMode: customImageOverlayMode,
+      customImageOverlayOpacity: customImageOverlayOpacity.isFinite
+          ? customImageOverlayOpacity.clamp(0, 0.8)
+          : 0.28,
+      customImageLightText: customImageLightText,
       letterSpacing: letterSpacing.isFinite ? letterSpacing.clamp(-0.5, 3) : 0,
       verticalPadding: verticalPadding.isFinite
           ? verticalPadding.clamp(0, 64)
           : 16,
-      titleSize: titleSize.isFinite ? titleSize.clamp(16, 40) : 20,
+      titleSize: titleSize.isFinite
+          ? titleSize.clamp(minTitleSize, maxTitleSize)
+          : 20,
       titleAlignment: titleAlignment,
       readingInfoMode: readingInfoMode,
+      showSystemStatusBar: showSystemStatusBar,
+      showSystemNavigationBar: showSystemNavigationBar,
       followSystemBrightness: followSystemBrightness,
       brightness: brightness.isFinite ? brightness.clamp(0.02, 1) : 0.5,
+      negativeBrightness: negativeBrightness.isFinite
+          ? negativeBrightness.clamp(
+              minNegativeBrightness,
+              maxNegativeBrightness,
+            )
+          : minNegativeBrightness,
       fontPath: fontPath,
       fontName: fontPath.isEmpty ? '' : fontName,
+      builtinSerifFont: builtinSerifFont,
+      firstLineIndent: firstLineIndent,
+      justifyText: justifyText,
       pageMode: pageMode,
       pageTurnStyle: pageTurnStyle,
+      columnMode: columnMode,
       volumeKeyTurn: volumeKeyTurn,
       keepScreenOn: keepScreenOn,
-      autoTurnSeconds: autoTurnSeconds.isFinite
-          ? autoTurnSeconds.round().clamp(3, 60)
-          : 10,
+      autoTurnSeconds: readerAutoReadSnapSeconds(autoTurnSeconds),
+      autoReadPageMode: autoReadPageMode,
       listeningFollow: listeningFollow,
       narrationHighlight: narrationHighlight,
+      narrationHighlightColor: narrationHighlightColor,
+      narrationHighlightStyle: narrationHighlightStyle,
+      dialogueHighlight: dialogueHighlight,
+      dialogueHighlightStyle: dialogueHighlightStyle,
       continuousReading: continuousReading,
+      scrollChapterMode: scrollChapterMode,
       einkRefreshInterval: einkRefreshInterval.clamp(0, 100),
       instantSwipeTurn: instantSwipeTurn,
       tapLeftTurnsNext: tapLeftTurnsNext,
       tapZones: ensureReaderTapZonesHaveMenu(tapZones),
+      showParagraphBubbles: showParagraphBubbles,
+      showVideoButton: showVideoButton,
+      videoChapterSync: videoChapterSync,
+      desktopSidebarOpen: desktopSidebarOpen,
     );
   }
 
@@ -254,17 +560,34 @@ class ReaderPreferences {
       orElse: () => ReaderThemePreset.light,
     );
     return ReaderPreferences(
-      fontSize: _number(preferences, _fontSizeKey) ?? 18,
+      fontSize: _number(preferences, _fontSizeKey) ?? defaultFontSize,
       fontWeight: (_number(preferences, _fontWeightKey) ?? 400).round(),
       lineHeight: _number(preferences, _lineHeightKey) ?? 1.8,
       paragraphSpacing: _number(preferences, _paragraphSpacingKey) ?? 12,
       horizontalPadding: _number(preferences, _horizontalPaddingKey) ?? 20,
       themePreset: preset,
+      customBackgroundColor: _number(
+        preferences,
+        _customBackgroundKey,
+      )?.toInt(),
+      customImagePath: _string(preferences, _customImagePathKey),
+      useCustomImage: _boolean(preferences, _useCustomImageKey) ?? false,
+      customImageOverlayMode: ReaderImageOverlayMode.values.firstWhere(
+        (mode) => mode.name == preferences.get(_customImageOverlayModeKey),
+        orElse: () => ReaderImageOverlayMode.followText,
+      ),
+      customImageOverlayOpacity:
+          _number(preferences, _customImageOverlayOpacityKey) ?? 0.28,
+      customImageLightText:
+          _boolean(preferences, _customImageLightTextKey) ?? false,
       letterSpacing: _number(preferences, _letterSpacingKey) ?? 0,
       verticalPadding: _number(preferences, _verticalPaddingKey) ?? 16,
       titleSize:
           _number(preferences, _titleSizeKey) ??
-          ((_number(preferences, _fontSizeKey) ?? 18) + 2),
+          (ReaderPreferences.snapFontSize(
+                _number(preferences, _fontSizeKey) ?? defaultFontSize,
+              ) +
+              2),
       titleAlignment: ReaderTitleAlignment.values.firstWhere(
         (value) => value.name == preferences.get(_titleAlignmentKey),
         orElse: () => ReaderTitleAlignment.start,
@@ -275,11 +598,19 @@ class ReaderPreferences {
             ? ReaderInfoMode.hidden
             : ReaderInfoMode.compact,
       ),
+      showSystemStatusBar:
+          _boolean(preferences, _showSystemStatusBarKey) ?? true,
+      showSystemNavigationBar:
+          _boolean(preferences, _showSystemNavigationBarKey) ?? false,
       followSystemBrightness:
           _boolean(preferences, _followSystemBrightnessKey) ?? true,
       brightness: _number(preferences, _brightnessKey) ?? 0.5,
+      negativeBrightness: _number(preferences, _negativeBrightnessKey) ?? 0,
       fontPath: _string(preferences, _fontPathKey),
       fontName: _string(preferences, _fontNameKey),
+      builtinSerifFont: _boolean(preferences, _builtinSerifFontKey) ?? false,
+      firstLineIndent: _boolean(preferences, _firstLineIndentKey) ?? true,
+      justifyText: _boolean(preferences, _justifyTextKey) ?? true,
       pageMode: ReaderPageMode.values.firstWhere(
         (value) => value.name == preferences.get(_pageModeKey),
         orElse: () => ReaderPageMode.paged,
@@ -288,20 +619,48 @@ class ReaderPreferences {
         (value) => value.name == preferences.get(_pageTurnStyleKey),
         orElse: () => ReaderPageTurnStyle.slide,
       ),
+      columnMode: ReaderColumnMode.values.firstWhere(
+        (value) => value.name == preferences.get(_columnModeKey),
+        orElse: () => ReaderColumnMode.auto,
+      ),
       volumeKeyTurn: _boolean(preferences, _volumeKeyTurnKey) ?? false,
       keepScreenOn: _boolean(preferences, _keepScreenOnKey) ?? false,
       autoTurnSeconds: (_number(preferences, _autoTurnSecondsKey) ?? 10)
-          .round()
-          .clamp(3, 60),
+          .round(),
+      autoReadPageMode: ReaderAutoReadPageMode.values.firstWhere(
+        (mode) => mode.name == preferences.get(_autoReadPageModeKey),
+        orElse: () => ReaderAutoReadPageMode.cover,
+      ),
       listeningFollow: _boolean(preferences, _listeningFollowKey) ?? true,
-      narrationHighlight:
-          _boolean(preferences, _narrationHighlightKey) ?? true,
+      narrationHighlight: _boolean(preferences, _narrationHighlightKey) ?? true,
+      narrationHighlightColor: _number(
+        preferences,
+        _narrationHighlightColorKey,
+      )?.toInt(),
+      narrationHighlightStyle: _number(
+        preferences,
+        _narrationHighlightStyleKey,
+      )?.toInt(),
+      dialogueHighlight: _boolean(preferences, _dialogueHighlightKey) ?? false,
+      dialogueHighlightStyle: ReaderDialogueHighlightStyle.values.firstWhere(
+        (style) => style.name == preferences.get(_dialogueHighlightStyleKey),
+        orElse: () => ReaderDialogueHighlightStyle.automatic,
+      ),
       continuousReading: _boolean(preferences, _continuousReadingKey) ?? true,
-      einkRefreshInterval:
-          (_number(preferences, _einkRefreshIntervalKey) ?? 10).round(),
+      scrollChapterMode: ReaderScrollChapterMode.values.firstWhere(
+        (mode) => mode.name == preferences.getString(_scrollChapterModeKey),
+        orElse: () => ReaderScrollChapterMode.joined,
+      ),
+      einkRefreshInterval: (_number(preferences, _einkRefreshIntervalKey) ?? 10)
+          .round(),
       instantSwipeTurn: _boolean(preferences, _instantSwipeTurnKey) ?? false,
       tapLeftTurnsNext: _boolean(preferences, _tapLeftTurnsNextKey) ?? false,
       tapZones: _tapZones(preferences),
+      showParagraphBubbles:
+          _boolean(preferences, _showParagraphBubblesKey) ?? true,
+      showVideoButton: _boolean(preferences, _showVideoButtonKey) ?? true,
+      videoChapterSync: _boolean(preferences, _videoChapterSyncKey) ?? true,
+      desktopSidebarOpen: _boolean(preferences, _desktopSidebarOpenKey) ?? true,
     ).normalized();
   }
 
@@ -326,67 +685,90 @@ class ReaderPreferences {
       preferences.setDouble(_paragraphSpacingKey, value.paragraphSpacing),
       preferences.setDouble(_horizontalPaddingKey, value.horizontalPadding),
       preferences.setString(_themePresetKey, value.themePreset.name),
+      if (value.customBackgroundColor == null)
+        preferences.remove(_customBackgroundKey)
+      else
+        preferences.setInt(_customBackgroundKey, value.customBackgroundColor!),
+      if (value.customImagePath.isEmpty)
+        preferences.remove(_customImagePathKey)
+      else
+        preferences.setString(_customImagePathKey, value.customImagePath),
+      preferences.setBool(_useCustomImageKey, value.useCustomImage),
+      preferences.setString(
+        _customImageOverlayModeKey,
+        value.customImageOverlayMode.name,
+      ),
+      preferences.setDouble(
+        _customImageOverlayOpacityKey,
+        value.customImageOverlayOpacity,
+      ),
+      preferences.setBool(_customImageLightTextKey, value.customImageLightText),
       preferences.setDouble(_letterSpacingKey, value.letterSpacing),
       preferences.setDouble(_verticalPaddingKey, value.verticalPadding),
       preferences.setDouble(_titleSizeKey, value.titleSize),
       preferences.setString(_titleAlignmentKey, value.titleAlignment.name),
       preferences.setBool(_showReadingInfoKey, value.showReadingInfo),
       preferences.setString(_readingInfoModeKey, value.readingInfoMode.name),
+      preferences.setBool(_showSystemStatusBarKey, value.showSystemStatusBar),
+      preferences.setBool(
+        _showSystemNavigationBarKey,
+        value.showSystemNavigationBar,
+      ),
       preferences.setBool(
         _followSystemBrightnessKey,
         value.followSystemBrightness,
       ),
       preferences.setDouble(_brightnessKey, value.brightness),
+      preferences.setDouble(_negativeBrightnessKey, value.negativeBrightness),
       preferences.setString(_fontPathKey, value.fontPath),
       preferences.setString(_fontNameKey, value.fontName),
+      preferences.setBool(_builtinSerifFontKey, value.builtinSerifFont),
+      preferences.setBool(_firstLineIndentKey, value.firstLineIndent),
+      preferences.setBool(_justifyTextKey, value.justifyText),
       preferences.setString(_pageModeKey, value.pageMode.name),
       preferences.setString(_pageTurnStyleKey, value.pageTurnStyle.name),
+      preferences.setString(_columnModeKey, value.columnMode.name),
       preferences.setBool(_volumeKeyTurnKey, value.volumeKeyTurn),
       preferences.setBool(_keepScreenOnKey, value.keepScreenOn),
       preferences.setInt(_autoTurnSecondsKey, value.autoTurnSeconds),
+      preferences.setString(_autoReadPageModeKey, value.autoReadPageMode.name),
       preferences.setBool(_listeningFollowKey, value.listeningFollow),
       preferences.setBool(_narrationHighlightKey, value.narrationHighlight),
-      preferences.setBool(_continuousReadingKey, value.continuousReading),
-      preferences.setInt(
-        _einkRefreshIntervalKey,
-        value.einkRefreshInterval,
+      if (value.narrationHighlightColor == null)
+        preferences.remove(_narrationHighlightColorKey)
+      else
+        preferences.setInt(
+          _narrationHighlightColorKey,
+          value.narrationHighlightColor!,
+        ),
+      if (value.narrationHighlightStyle == null)
+        preferences.remove(_narrationHighlightStyleKey)
+      else
+        preferences.setInt(
+          _narrationHighlightStyleKey,
+          value.narrationHighlightStyle!,
+        ),
+      preferences.setBool(_dialogueHighlightKey, value.dialogueHighlight),
+      preferences.setString(
+        _dialogueHighlightStyleKey,
+        value.dialogueHighlightStyle.name,
       ),
+      preferences.setBool(_continuousReadingKey, value.continuousReading),
+      preferences.setString(
+        _scrollChapterModeKey,
+        value.scrollChapterMode.name,
+      ),
+      preferences.setInt(_einkRefreshIntervalKey, value.einkRefreshInterval),
       preferences.setBool(_instantSwipeTurnKey, value.instantSwipeTurn),
       preferences.setBool(_tapLeftTurnsNextKey, value.tapLeftTurnsNext),
       preferences.setStringList(
         _tapZonesKey,
         encodeReaderTapZones(value.tapZones),
       ),
+      preferences.setBool(_showParagraphBubblesKey, value.showParagraphBubbles),
+      preferences.setBool(_showVideoButtonKey, value.showVideoButton),
+      preferences.setBool(_videoChapterSyncKey, value.videoChapterSync),
+      preferences.setBool(_desktopSidebarOpenKey, value.desktopSidebarOpen),
     ]);
-  }
-
-  static double? _number(SharedPreferences preferences, String key) {
-    final value = preferences.get(key);
-    return value is num && value.isFinite ? value.toDouble() : null;
-  }
-
-  static bool? _boolean(SharedPreferences preferences, String key) {
-    final value = preferences.get(key);
-    return value is bool ? value : null;
-  }
-
-  /// 九宫格加载：无保存值时回落默认；旧单手开关开着且无九宫格时，
-  /// 迁移为单手九宫格（保持旧用户行为不变）。
-  static List<ReaderTapZoneAction> _tapZones(
-    SharedPreferences preferences,
-  ) {
-    final raw = preferences.getStringList(_tapZonesKey);
-    if (raw == null) {
-      if (_boolean(preferences, _tapLeftTurnsNextKey) == true) {
-        return List<ReaderTapZoneAction>.of(oneHandReaderTapZones);
-      }
-      return List<ReaderTapZoneAction>.of(defaultReaderTapZones);
-    }
-    return normalizeReaderTapZones(raw);
-  }
-
-  static String _string(SharedPreferences preferences, String key) {
-    final value = preferences.get(key);
-    return value is String ? value : '';
   }
 }

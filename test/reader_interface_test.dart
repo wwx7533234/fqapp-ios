@@ -2,22 +2,26 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/platform_capabilities.dart';
+import 'package:fqapp/widgets/reader/reader_status_bar.dart';
+import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
 import 'support/fakes.dart';
+import 'support/reader_settings_nav.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
-    SharedPreferences.setMockInitialValues({
+    setSingleChapterPrefs({
       'reader_page_mode': 'scroll',
       'reader_info_mode': 'detailed',
     });
@@ -27,29 +31,48 @@ void main() {
   });
 
   testWidgets(
-    'menu animation preserves the viewport, paragraph and saved position',
+    'menu hides footer progress without moving the viewport or saved position',
     (tester) async {
       await _size(tester, const Size(390, 800));
-      final store = MemoryReaderStore();
-      await tester.pumpWidget(_app(_reader(store: store)));
-      await tester.pumpAndSettle();
-      final controller = _controller(tester);
-      controller.jumpTo(450);
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
-      final viewport = tester.getRect(_surface);
-      final paragraph = _firstVisibleParagraph(tester);
-      final paragraphRect = tester.getRect(find.byKey(paragraph));
-      for (var i = 0; i < 4; i++) {
-        await tester.tapAt(viewport.center);
-        await tester.pump(const Duration(milliseconds: 80));
-        expect(tester.getRect(_surface), viewport);
-        expect(controller.offset, 450);
+      for (final mode in ['detailed', 'compact']) {
+        setSingleChapterPrefs({
+          'reader_page_mode': 'scroll',
+          'reader_info_mode': mode,
+        });
+        final store = MemoryReaderStore();
+        await tester.pumpWidget(_app(_reader(store: store)));
         await tester.pumpAndSettle();
-        expect(tester.getRect(find.byKey(paragraph)), paragraphRect);
-        expect(store.entry?['position'], 450);
+        final controller = _controller(tester);
+        controller.jumpTo(450);
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+        final viewport = tester.getRect(_surface);
+        final paragraph = _firstVisibleParagraph(tester);
+        final paragraphRect = tester.getRect(find.byKey(paragraph));
+        expect(
+          tester
+              .widget<ReaderStatusBar>(find.byType(ReaderStatusBar))
+              .showProgress,
+          isTrue,
+        );
+        for (var i = 0; i < 4; i++) {
+          await tester.tapAt(viewport.center);
+          await tester.pump(const Duration(milliseconds: 80));
+          expect(tester.getRect(_surface), viewport);
+          expect(controller.offset, 450);
+          expect(
+            tester
+                .widget<ReaderStatusBar>(find.byType(ReaderStatusBar))
+                .showProgress,
+            i.isOdd,
+          );
+          await tester.pumpAndSettle();
+          expect(tester.getRect(find.byKey(paragraph)), paragraphRect);
+          expect(store.entry?['position'], 450);
+          expect(find.byKey(const ValueKey('reader-clock')), findsOneWidget);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
       }
-      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -123,20 +146,29 @@ void main() {
     expect(device.calls, contains('start:true:0.5'));
     await _openMenu(tester);
     await _openSettings(tester);
-    final slider = tester.widget<Slider>(
-      find.byKey(const ValueKey('reader-brightness')),
-    );
-    slider.onChanged!(0.3);
-    slider.onChangeEnd!(0.3);
-    await tester.pumpAndSettle();
+    // 亮度在「屏幕」分类里。
+    await openReaderSettingsCategory(tester, 'page');
+    await setReaderSliderValue(tester, 'reader-brightness', 0.3);
     expect(device.calls, contains('brightness:false:0.3'));
     expect((await ReaderPreferences.load()).followSystemBrightness, isFalse);
+    await setReaderSliderValue(tester, 'reader-negative-brightness', 0.45);
+    expect(
+      tester
+          .widget<ImageFiltered>(
+            find.byKey(const ValueKey('reader-negative-brightness-filter')),
+          )
+          .enabled,
+      isTrue,
+    );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
     expect(device.calls.last, 'suspend');
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(device.calls.last, 'start:false:0.3');
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('reader-follow-system')),
+    );
     await tester.tap(find.byKey(const ValueKey('reader-follow-system')));
     await tester.pumpAndSettle();
     expect(device.calls.last, 'brightness:true:0.3');
@@ -144,6 +176,7 @@ void main() {
     await tester.pump();
     expect(device.calls.last, 'close');
     expect((await ReaderPreferences.load()).followSystemBrightness, isTrue);
+    expect((await ReaderPreferences.load()).negativeBrightness, 0.45);
   });
 
   testWidgets(
@@ -156,28 +189,24 @@ void main() {
       await tester.pumpAndSettle();
       final anchor = _firstVisibleParagraph(tester);
       await _openAppearance(tester);
-      await tester.tap(find.byTooltip('增大字号'));
-      await tester.pumpAndSettle();
+      // 字号与字距、标题对齐都在「字体」分类。
+      await openReaderSettingsCategory(tester, 'font');
+      // 字号滑条拖的是官方档位表下标：第 4 格 = 19pt。
+      await setReaderSliderValue(
+        tester,
+        'reader-font-size',
+        ReaderPreferences.fontSizeIndex(19).toDouble(),
+      );
       expect(_firstVisibleParagraph(tester), anchor);
-      // 字距 lives under 更多排版 (官方版式首屏没有它).
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('reader-more-appearance')),
-      );
-      await tester.tap(find.text('更多排版'));
+      await setReaderSliderValue(tester, 'reader-letter-spacing', 0.1);
+      await tester.ensureVisible(find.text('居中'));
+      await tester.tap(find.text('居中'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byTooltip('增大字距'));
-      await tester.tap(find.byTooltip('增大字距'));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('标题居中'));
-      await tester.tap(find.text('标题居中'));
-      // 上下边距 is an official-style chip row: tap the 宽 preset.
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('reader-vertical-padding-28.0')),
-      );
-      await tester.tap(find.byKey(const ValueKey('reader-vertical-padding-28.0')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('关闭排版设置'));
-      await tester.pumpAndSettle();
+      // 上下边距在「屏幕」分类里；默认 16。
+      await backToReaderSettingsCategories(tester);
+      await openReaderSettingsCategory(tester, 'page');
+      await setReaderSliderValue(tester, 'reader-vertical-padding', 28);
+      await closeReaderSettingsSheet(tester);
       final preferences = await ReaderPreferences.load();
       expect(preferences.fontSize, 19);
       expect(preferences.letterSpacing, closeTo(0.1, 0.001));
@@ -190,7 +219,7 @@ void main() {
   testWidgets(
     'night directory uses the reader palette instead of the app day theme',
     (tester) async {
-      SharedPreferences.setMockInitialValues({
+      setSingleChapterPrefs({
         'reader_theme_preset': 'dark',
         'reader_page_mode': 'scroll',
       });
@@ -199,7 +228,7 @@ void main() {
       await _openMenu(tester);
       await tester.tap(find.text('目录'));
       await tester.pumpAndSettle();
-      final directory = find.text('目录 · 2 章');
+      final directory = find.text('目录');
       expect(
         Theme.of(tester.element(directory)).colorScheme.brightness,
         Brightness.dark,
@@ -217,22 +246,96 @@ void main() {
     },
   );
 
+  testWidgets(
+    'the listening source sheet follows the reader preset',
+    (tester) async {
+      await _size(tester, const Size(390, 800));
+      await tester.pumpWidget(_app(_reader()));
+      await tester.pumpAndSettle();
+      await _openMenu(tester);
+      // 「听书方式」在「听书」分类里；从坞上的「操作」进去后退回网格才能看到它。
+      await tester.tap(find.byKey(const ValueKey('reader-operations-entry')));
+      await tester.pumpAndSettle();
+      await backToReaderSettingsCategories(tester);
+      await openReaderSettingsCategory(tester, 'listening');
+      await tester.ensureVisible(find.text('听书方式'));
+      await tester.tap(find.text('听书方式'));
+      // The entry's busy indicator runs until the source sheet closes.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      final frame = tester.widget<ReaderSettingsSheetFrame>(
+        find.byType(ReaderSettingsSheetFrame),
+      );
+      expect(frame.preset, ReaderThemePreset.light);
+      expect(find.text('听书方式'), findsOneWidget);
+      final sheet = find.byType(ReaderSettingsSheetFrame);
+      for (final icon in [
+        LucideIcons.headphones,
+        LucideIcons.locate_fixed,
+        if (supportsSystemTts) LucideIcons.mic,
+      ]) {
+        expect(
+          find.descendant(of: sheet, matching: find.byIcon(icon)),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.text('系统朗读'),
+        supportsSystemTts ? findsOneWidget : findsNothing,
+      );
+
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderSettingsSheetFrame), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
   testWidgets('a cancelled font import keeps the existing appearance', (
     tester,
   ) async {
     await tester.pumpWidget(_app(_reader()));
     await tester.pumpAndSettle();
     await _openAppearance(tester);
-    await tester.ensureVisible(find.text('导入字体'));
+    await openReaderSettingsCategory(tester, 'font');
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('reader-font-picker')),
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-font-picker')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('导入字体'));
     await tester.pumpAndSettle();
     expect(find.text('系统字体'), findsOneWidget);
     expect(find.textContaining('无法载入字体'), findsNothing);
-    await tester.tap(find.byTooltip('关闭排版设置'));
+    await tester.tap(find.byTooltip('关闭字体设置'));
     await tester.pumpAndSettle();
+    await closeReaderSettingsSheet(tester);
     expect((await ReaderPreferences.load()).fontPath, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('Windows local books hide system-only listening entries', (
+    tester,
+  ) async {
+    await _size(tester, const Size(390, 800));
+    await tester.pumpWidget(_app(_reader(localOnly: true)));
+    await tester.pumpAndSettle();
+    await _openMenu(tester);
+    expect(find.byKey(const ValueKey('reader-listen-entry')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('reader-operations-entry')));
+    await tester.pumpAndSettle();
+    await backToReaderSettingsCategories(tester);
+    await openReaderSettingsCategory(tester, 'listening');
+    expect(find.text('听书方式'), findsNothing);
+    expect(find.text('系统朗读'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant({TargetPlatform.windows}));
 
   for (final layout in [
     (name: 'portrait', size: const Size(390, 844), scale: 1.0),
@@ -252,15 +355,20 @@ void main() {
         expect(tester.takeException(), isNull);
         if (layout.name == 'portrait') await _capture(tester, 'menu');
         await _openSettings(tester);
-        await tester.ensureVisible(find.text('排版'));
-        await tester.tap(find.text('排版'));
-        await tester.pumpAndSettle();
-        expect(find.text('排版设置'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('reader-settings-category-grid')),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
         if (layout.name == 'portrait') await _capture(tester, 'appearance');
+        // 主题 chips 在「主题」分类里。
+        await openReaderSettingsCategory(tester, 'theme');
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('reader-theme-dark')),
+        );
         await tester.tap(find.byKey(const ValueKey('reader-theme-dark')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip('关闭排版设置'));
+        await closeReaderSettingsSheet(tester);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         if (layout.name == 'portrait') await _capture(tester, 'night');
@@ -278,11 +386,16 @@ final _chapters = [
   Chapter(itemId: 'chapter-2', title: '第二章 远山', volumeName: '正文'),
 ];
 
-ReaderPage _reader({MemoryReaderStore? store, _Device? device}) => ReaderPage(
+ReaderPage _reader({
+  MemoryReaderStore? store,
+  _Device? device,
+  bool localOnly = false,
+}) => ReaderPage(
   bookId: 'interface-test',
   title: '山川来信',
   chapters: _chapters,
   startIndex: 0,
+  localOnly: localOnly,
   readerDevice: device ?? _Device(),
   readerStore: store ?? MemoryReaderStore(),
   chapterCache: MemoryChapterCache(),
@@ -330,9 +443,6 @@ Future<void> _openMenu(WidgetTester tester) async {
 Future<void> _openAppearance(WidgetTester tester) async {
   await _openMenu(tester);
   await _openSettings(tester);
-  await tester.ensureVisible(find.text('排版'));
-  await tester.tap(find.text('排版'));
-  await tester.pumpAndSettle();
 }
 
 ValueKey<String> _firstVisibleParagraph(WidgetTester tester) {
@@ -426,10 +536,14 @@ Future<void> _capture(WidgetTester tester, String name) async {
   });
 }
 
-/// Expands the 设置 section of the reading menu. The section keeps its state
-/// across chapter changes, so this is a no-op while it is already open.
+/// 从阅读菜单的「外观」直接打开阅读设置面板。
 Future<void> _openSettings(WidgetTester tester) async {
-  if (find.byTooltip('上一章').evaluate().isNotEmpty) return;
+  if (find
+      .byKey(const ValueKey('reader-settings-category-grid'))
+      .evaluate()
+      .isNotEmpty) {
+    return;
+  }
   await tester.tap(find.byKey(const ValueKey('reader-settings')));
   await tester.pumpAndSettle();
 }

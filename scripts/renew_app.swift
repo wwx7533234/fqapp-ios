@@ -584,7 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(
-            withTitle: "退出续签番茄小镇",
+            withTitle: "退出续签什锦铺",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -608,7 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "续签番茄小镇"
+        window.title = "续签什锦铺"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = Palette.paper
@@ -645,7 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         iconView.widthAnchor.constraint(equalToConstant: 54).isActive = true
         iconView.heightAnchor.constraint(equalToConstant: 54).isActive = true
 
-        let titleLabel = NSTextField(labelWithString: "续签番茄小镇")
+        let titleLabel = NSTextField(labelWithString: "续签什锦铺")
         titleLabel.font = Typeface.display(28)
         titleLabel.textColor = Palette.ink
 
@@ -1152,10 +1152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         trustCheckButton.isHidden = true
         statusLabel.stringValue = "正在检查 iPhone…"
         statusLabel.textColor = Palette.ink
-        detailLabel.stringValue = "确认信任后会尝试直接启动番茄小镇。"
+        detailLabel.stringValue = "确认信任后会尝试直接启动什锦铺。"
         detailLabel.textColor = Palette.muted
         hintLabel.stringValue = "检查中…"
-        logPreviewLabel.stringValue = "正在请求启动“番茄小镇”…"
+        logPreviewLabel.stringValue = "正在请求启动“什锦铺”…"
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -1248,7 +1248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ("==> 校验签名", 78, "校验签名…"),
             ("==> 安装到 iPhone", 85, "安装到 iPhone…"),
             ("App installed", 88, "安装完成，准备启动…"),
-            ("==> 启动 番茄小镇", 94, "启动 App…"),
+            ("==> 启动 什锦铺", 94, "启动 App…"),
             ("Launched application", 98, "App 已启动"),
             ("续签时间：", 100, "完成"),
         ]
@@ -1416,7 +1416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setProgress(100, label: "续签完成")
             statusLabel.textColor = Palette.ink
             detailLabel.stringValue = expiry.isEmpty
-                ? "新的 7 天已经盖好，打开“番茄小镇”继续读。"
+                ? "新的 7 天已经盖好，打开“什锦铺”继续读。"
                 : "新的 7 天已经盖好，到期：\(expiry)。"
             detailLabel.textColor = Palette.muted
             setBadge("已完成", fill: Palette.sageSoft, textColor: Palette.sage)
