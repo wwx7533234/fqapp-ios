@@ -21,7 +21,7 @@ if [ -z "$DEST" ]; then
   DEST="$HOME/fqapp-data-backup-${safe}-$(date '+%Y%m%d-%H%M%S')"
 fi
 
-FLUTTER="${FLUTTER:-$HOME/flutter/flutter/bin/flutter}"
+FLUTTER="${FLUTTER:-$HOME/flutter-3.50/bin/flutter}"
 if [ ! -x "$FLUTTER" ]; then
   FLUTTER="$(command -v flutter 2>/dev/null || true)"
 fi

@@ -20,7 +20,7 @@ if [ ! -d "$BACKUP/Documents" ]; then
   exit 1
 fi
 
-FLUTTER="${FLUTTER:-$HOME/flutter/flutter/bin/flutter}"
+FLUTTER="${FLUTTER:-$HOME/flutter-3.50/bin/flutter}"
 if [ ! -x "$FLUTTER" ]; then
   FLUTTER="$(command -v flutter 2>/dev/null || true)"
 fi
