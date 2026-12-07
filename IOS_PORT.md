@@ -58,3 +58,13 @@ Hive 密钥可能读不到。必须先备份，见 [RECOVERY.md](RECOVERY.md)。
 
 如果旧密钥已经读不到，不要先启动新版本；按 [RECOVERY.md](RECOVERY.md) 恢复。
 迁移成功后，旧 `*_enc.hive` 会删除，数据由新的明文盒子接管。
+
+
+## 下载未签名 IPA
+
+- Release：[v1.0.207-ios](https://github.com/wwx7533234/fqapp-ios/releases/tag/v1.0.207-ios)
+- 文件：`fqapp-1.0.207+212-ios-unsigned.ipa`
+- SHA256：`c1f34d2d23d2448bb92bd2d487aa343a2bf94a8c6d1a82d1a5b6534fefe34d59`
+- 这是未签名包，不含证书或描述文件；安装前必须用你自己的 Apple ID 自签。
+- Sideloadly 请勾选 **Change Bundle ID**；不要把示例 Bundle ID 直接用于你自己的账号。
+- 升级旧版前先读 [RECOVERY.md](RECOVERY.md)，尤其是 Keychain/Hive 迁移部分。

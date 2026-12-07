@@ -1,4 +1,6 @@
 > **本仓库的 iOS 分支**：已同步上游 `1.0.207+212`（什锦铺）。上游目前没有官方 iPhone 安装包；本分支提供 iOS 构建/自签脚本与说明，见 [IOS.md](IOS.md)、[IOS_PORT.md](IOS_PORT.md)。公开内容不包含签名证书、描述文件或签名 IPA。
+>
+> 最新未签名 IPA：[v1.0.207-ios](https://github.com/wwx7533234/fqapp-ios/releases/tag/v1.0.207-ios) · SHA256 `c1f34d2d23d2448bb92bd2d487aa343a2bf94a8c6d1a82d1a5b6534fefe34d59`
 
 <p align="center">
   <img src="assets/images/app_logo.webp" width="120" alt="什锦铺">
